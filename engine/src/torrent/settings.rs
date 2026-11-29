@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{DEFAULT_DISK_CAP_GB, DEFAULT_UPLOAD_KBPS};
+use super::{DEFAULT_DISK_CAP_GB, DEFAULT_LEAD_MIN, DEFAULT_UPLOAD_KBPS};
 use crate::i18n::Msg;
 
 /// Most kilobytes a second the owner may allow for uploading (0: unlimited).
 pub const MAX_UPLOAD_KBPS: u64 = 1_000_000;
 /// Most gigabytes of disk the torrents may take.
 pub const MAX_DISK_CAP_GB: u64 = 100_000;
+/// Most minutes before its turn a torrent item may start downloading.
+pub const MAX_LEAD_MIN: u64 = 60;
 /// The folder made inside the owner's chosen download folder: only it is ever cleaned.
 pub const DIR_NAME: &str = "VRCinema-torrents";
 /// Longest accepted folder path (characters).
@@ -27,6 +29,8 @@ pub struct TorrentSettings {
     /// The owner's download folder (empty: `<data dir>/torrents`); the files go into its
     /// [`DIR_NAME`] subfolder.
     pub torrent_dir: String,
+    /// Minutes before its turn the next torrent item starts downloading (1..=60).
+    pub torrent_lead_min: u64,
 }
 
 impl Default for TorrentSettings {
@@ -36,6 +40,7 @@ impl Default for TorrentSettings {
             torrent_upload_kbps: DEFAULT_UPLOAD_KBPS,
             torrent_disk_cap_gb: DEFAULT_DISK_CAP_GB,
             torrent_dir: String::new(),
+            torrent_lead_min: DEFAULT_LEAD_MIN,
         }
     }
 }
@@ -46,6 +51,7 @@ pub struct TorrentPatch {
     pub upload_kbps: Option<u64>,
     pub disk_cap_gb: Option<u64>,
     pub dir: Option<String>,
+    pub lead_min: Option<u64>,
 }
 
 /// The torrents' folder of the setting: `default` when empty, else the [`DIR_NAME`] subfolder
@@ -125,6 +131,11 @@ pub fn sanitize_key(key: &str, value: &Value, out: &mut TorrentPatch) -> Option<
             .filter(|v| (1..=MAX_DISK_CAP_GB).contains(v))
             .map(|v| out.disk_cap_gb = Some(v))
             .ok_or_else(|| range(MAX_DISK_CAP_GB, 1)),
+        "torrentLeadMin" => value
+            .as_u64()
+            .filter(|v| (1..=MAX_LEAD_MIN).contains(v))
+            .map(|v| out.lead_min = Some(v))
+            .ok_or_else(|| range(MAX_LEAD_MIN, 1)),
         "torrentDir" => dir_text(key, value).and_then(|d| {
             if !d.is_empty() {
                 check_dir(&d)?;
@@ -149,6 +160,9 @@ impl TorrentPatch {
         }
         if let Some(v) = self.disk_cap_gb {
             out.push(("torrentDiskCapGb", v.to_string()));
+        }
+        if let Some(v) = self.lead_min {
+            out.push(("torrentLeadMin", v.to_string()));
         }
         if let Some(d) = &self.dir {
             out.push(("torrentDir", Value::String(d.clone()).to_string()));
@@ -183,6 +197,9 @@ impl TorrentSettings {
                 }
                 if let Some(v) = patch.disk_cap_gb {
                     self.torrent_disk_cap_gb = v;
+                }
+                if let Some(v) = patch.lead_min {
+                    self.torrent_lead_min = v;
                 }
                 true
             }

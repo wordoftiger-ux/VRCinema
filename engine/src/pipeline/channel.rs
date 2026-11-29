@@ -374,8 +374,6 @@ const START_SLACK_MS: i64 = 1000;
 /// A start time closer than this gets no countdown: the film just waits.
 const MIN_COUNTDOWN_S: f64 = 3.0;
 const COUNTDOWN_UNAVAILABLE: &str = "log.countdown_unavailable";
-/// The next torrent item starts downloading once the film on air has this long left.
-const TORRENT_LEAD_S: f64 = 300.0;
 /// How long a torrent film on air may wait for data that is still downloading before it
 /// counts as stalled.
 const TORRENT_STALL_TIMEOUT_S: u64 = 300;
@@ -2663,7 +2661,7 @@ impl Channel {
 
     /// Every [`TORRENT_CHECK_MS`]: items gone from the queue release their downloads, and the
     /// next queued torrent item starts downloading once the film on air has
-    /// [`TORRENT_LEAD_S`] left (at once when nothing airs).
+    /// the gate's lead time (Settings, default 5 min) left (at once when nothing airs).
     fn torrent_tick(&mut self) {
         if self.o.torrents.is_none() {
             return;
@@ -2692,10 +2690,21 @@ impl Channel {
         // A head with a start time later than that: its turn is then (not downloaded hours
         // ahead).
         let to_start = self.ms_to_start(&head).unwrap_or(0).max(0) as f64 / 1000.0;
-        if remaining.is_none_or(|r| r.max(to_start) > TORRENT_LEAD_S) {
+        let lead_s = self.o.torrents.as_ref().map_or(300.0, |g| g.lead_s());
+        if remaining.is_none_or(|r| r.max(to_start) > lead_s) {
             return;
         }
         self.torrent_start(&head);
+    }
+
+    /// "Download now": starts the download of queued torrent item `item_id` at once, wherever it
+    /// stands in the queue (the disk check still applies in the gate).
+    pub fn download_now(&mut self, item_id: i64) {
+        let item = match self.queue(|q| q.get(item_id)) {
+            Ok(Some(i)) if i.status == ItemStatus::Queued && is_magnet(&i) => i,
+            _ => return,
+        };
+        self.torrent_start(&item);
     }
 
     /// Starts (or keeps) the download of torrent item `item`.
@@ -2920,7 +2929,7 @@ impl Channel {
         let far = self
             .ms_to_start(&head)
             .is_some_and(|ms| ms > PREPARE_AHEAD_MAX_MS);
-        // A torrent item starts downloading only shortly before its turn ([`TORRENT_LEAD_S`]).
+        // A torrent item starts downloading only shortly before its turn (the lead time setting).
         if done || far || head.is_live || is_magnet(&head) {
             return;
         }
@@ -6823,6 +6832,7 @@ mod tests {
         failures: HashMap<i64, Msg>,
         downloading: bool,
         download_errors: HashMap<i64, Msg>,
+        lead_s: Option<f64>,
     }
 
     #[derive(Clone, Default)]
@@ -6871,6 +6881,9 @@ mod tests {
         }
         fn download_error(&self, item: &QueueItem) -> Option<Msg> {
             self.lock().download_errors.get(&item.id).cloned()
+        }
+        fn lead_s(&self) -> f64 {
+            self.lock().lead_s.unwrap_or(300.0)
         }
     }
 
@@ -7004,6 +7017,50 @@ mod tests {
         assert!(
             e.factory.lock().prepared.is_empty(),
             "not resolved ahead either"
+        );
+    }
+
+    /// The lead time is the gate's setting: with 10 minutes the download starts when 600 s are
+    /// left, not 300.
+    #[tokio::test]
+    async fn torrent_starts_a_setting_s_lead_before_the_end() {
+        let (mut e, gate) = setup_torrents();
+        gate.lock().lead_s = Some(600.0);
+        let a = e.add("a", Some(620.0), false);
+        let b = e.add_magnet("b", Some(100.0));
+        e.channel.start().unwrap();
+        let h = e.air(&a, 4).await; // 16 s aired, 604 s left
+        e.tick();
+        e.advance(TORRENT_CHECK_MS);
+        e.tick();
+        assert!(gate.started().is_empty());
+        h.produce(1);
+        e.key(); // 600 s left
+        e.advance(TORRENT_CHECK_MS);
+        e.tick();
+        assert_eq!(gate.started(), vec![b.id]);
+    }
+
+    /// "Download now" starts a queued torrent item far down the queue at once; other items
+    /// are ignored.
+    #[tokio::test]
+    async fn download_now_starts_a_far_queued_torrent_item() {
+        let (mut e, gate) = setup_torrents();
+        let a = e.add("a", Some(5000.0), false);
+        let _b = e.add_magnet("b", Some(100.0));
+        let c = e.add_magnet("c", Some(100.0));
+        e.channel.start().unwrap();
+        let _h = e.air(&a, 4).await; // 16 s aired, far from the end
+        e.advance(TORRENT_CHECK_MS);
+        e.tick();
+        assert!(gate.started().is_empty());
+        e.channel.download_now(a.id);
+        assert!(gate.started().is_empty(), "not a torrent item");
+        e.channel.download_now(c.id);
+        assert_eq!(gate.started(), vec![c.id]);
+        assert!(
+            e.channel.torrent_items.contains_key(&c.id),
+            "released when it leaves"
         );
     }
 

@@ -173,6 +173,21 @@ const PAUSE_REASON_KEYS = {
 
 // ---------- Parts ----------
 
+/** The film on air's download (a torrent item): `{percent, text}`; null for any other film. */
+export function onAirDownload(ch) {
+  const id = ch?.current?.itemId;
+  const torrent = (ch?.playing ?? []).find((i) => i.id === id)?.torrent;
+  if (!torrent || torrent.state === 'failed') return null;
+  const complete = torrent.state === 'complete' || (torrent.progress ?? 0) >= 1;
+  const percent = complete ? 100 : Math.min(100, Math.max(0, Math.floor((torrent.progress ?? 0) * 100)));
+  if (complete) return { percent: 100, complete: true, text: t('player.dl_done') };
+  if (torrent.state !== 'downloading') return null;
+  const text = torrent.rateBps > 0
+    ? t('player.dl_rate', { percent, rate: (torrent.rateBps / 1e6).toFixed(1) })
+    : t('player.dl_progress', { percent });
+  return { percent, complete: false, text };
+}
+
 /** The OBS stream's title and line under it (null: not on air, nothing to say). */
 function obsLines(state, current) {
   if (state === 'live') return { title: t('player.obs_live'), sub: t('player.obs_live_hint') };
@@ -226,7 +241,7 @@ function NowPlaying({ current, c, skipVote }) {
     </div>`;
 }
 
-function Timeline({ pos, dur, approx, seekable, live }) {
+function Timeline({ pos, dur, approx, seekable, live, dl }) {
   const track = useRef(null);
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -294,6 +309,7 @@ function Timeline({ pos, dur, approx, seekable, live }) {
           aria-valuemin="0" aria-valuemax=${known ? Math.round(dur) : 0}
           aria-valuenow=${Math.round(shown ?? 0)} aria-valuetext=${valueText}
           onKeyDown=${onKeyDown}>
+          ${known && !live && dl ? html`<i class="dl-band" style=${`width:${dl.percent}%`}></i>` : null}
           <i class="played" style=${`width:${live ? 100 : played}%`}></i>
           ${known && !live ? html`<em class="knob" style=${`left:${played}%`}></em>` : null}
           ${hover !== null && known && !live
@@ -402,6 +418,7 @@ export function PlayerBar({ onShortcuts }) {
   const { canSeek, manual, canToggle, canSkip } = abilities.value;
   const net = netStatus.value;
   const videoLink = ch?.playing?.[0]?.sourceUrl ?? null;
+  const dl = current ? onAirDownload(ch) : null;
 
   const menuItems = () => [
     { key: 'player.restart', icon: 'prev', disabled: !canSeek, action: restart },
@@ -437,7 +454,8 @@ export function PlayerBar({ onShortcuts }) {
             title=${t('player.forward_10_label')} onClick=${() => seekBy(10)}>${t('player.forward_10')}</button>
         </div>
         <${Timeline} pos=${current ? pos : null} dur=${current ? dur : null}
-          approx=${previewPos === null && Boolean(c?.positionApprox)} seekable=${canSeek} live=${live && Boolean(current)} />
+          approx=${previewPos === null && Boolean(c?.positionApprox)} seekable=${canSeek} live=${live && Boolean(current)} dl=${dl} />
+        ${dl ? html`<small class="dl-text" role="status">${dl.text}</small>` : null}
       </div>
       <div class="right">
         <${TracksButton} />

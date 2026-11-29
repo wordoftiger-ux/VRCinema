@@ -427,6 +427,7 @@ fn settings_serialize_with_camel_case_keys() {
         ("torrentsEnabled", json!(false)),
         ("torrentUploadKbps", json!(200)),
         ("torrentDiskCapGb", json!(50)),
+        ("torrentLeadMin", json!(5)),
         ("torrentDir", json!("")),
     ] {
         let got = rest.as_object_mut().unwrap().remove(key);
@@ -545,6 +546,7 @@ fn settings_serialize_with_camel_case_keys() {
             "torrentUploadKbps",
             "torrentDiskCapGb",
             "torrentDir",
+            "torrentLeadMin",
             "audioVisual"
         ]
     );

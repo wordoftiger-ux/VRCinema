@@ -31,6 +31,7 @@ import {
   access,
   channel,
   clearQueue,
+  downloadNow,
   moveItem,
   playNow,
   queue,
@@ -180,6 +181,9 @@ function summary(items) {
 function menuFor(item, index, count) {
   return [
     { key: 'queue.play_now', icon: 'play', action: () => playNow(item.id) },
+    ...(item.torrent && item.torrent.state !== 'complete' && item.torrent.state !== 'downloading'
+      ? [{ key: 'queue.download_now', icon: 'download', action: () => downloadNow(item.id) }]
+      : []),
     { key: 'queue.to_top', icon: 'top', disabled: index === 0, action: () => moveItem(item.id, 0) },
     { key: 'queue.move_up', icon: 'up', disabled: index === 0, action: () => moveItem(item.id, index - 1) },
     { key: 'queue.move_down', icon: 'down', disabled: index >= count - 1, action: () => moveItem(item.id, index + 1) },

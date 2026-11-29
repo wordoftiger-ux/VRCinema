@@ -487,6 +487,9 @@ export async function setTracks(itemId, choice) {
 export const scheduleItem = (itemId, when) =>
   mutate(() => api('POST', `${PANEL}/schedule`, { itemId, ...when }));
 
+/** A queued torrent video starts downloading now, wherever it stands in the queue. Resolves to success. */
+export const downloadNow = (itemId) => mutate(() => api('POST', `${PANEL}/items/${itemId}/download-now`, {}));
+
 /** A queued video moves first; one from the history is queued again first. Resolves to success. */
 export const playNext = (itemId) => mutate(() => api('POST', `${PANEL}/play-next`, { itemId }));
 

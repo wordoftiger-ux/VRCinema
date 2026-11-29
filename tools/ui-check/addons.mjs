@@ -357,6 +357,7 @@ try {
   check((await page.getAttribute('.torrent-settings', 'data-torrents')) === 'off', 'torrents: off by default');
   check((await text(page, '.torrent-settings .row2-text small')).includes('public IP address'), 'torrents: the warning mentions the public IP');
   check((await page.inputValue('.torrent-settings [name="torrentUploadKbps"]')) === '200' && (await page.inputValue('.torrent-settings [name="torrentDiskCapGb"]')) === '50', 'torrents: defaults 200 KB/s and 50 GB');
+  check((await page.inputValue('.torrent-settings [name="torrentLeadMin"]')) === '5', 'torrents: downloads start 5 minutes before their turn by default');
   m = await mark();
   await page.click('.torrent-settings [role="switch"]');
   await waitFor(async () => (await page.getAttribute('.torrent-settings', 'data-torrents')) === 'on', 'torrents: the switch turns on');
@@ -364,15 +365,22 @@ try {
   check(JSON.stringify(put1?.body) === '{"torrentsEnabled":true}', 'torrents: switch -> PUT {torrentsEnabled: true}', put1);
   await page.fill('.torrent-settings [name="torrentUploadKbps"]', '0');
   await page.fill('.torrent-settings [name="torrentDiskCapGb"]', '20');
+  await page.fill('.torrent-settings [name="torrentLeadMin"]', '10');
   m = await mark();
   await page.click('.tr-limits button[type="submit"]');
   await page.waitForSelector('.torrent-settings .set-note.ok');
   const put2 = (await since(m)).find((r) => r.method === 'PUT' && r.path === '/api/admin/channels/main/settings');
-  check(JSON.stringify(put2?.body) === '{"torrentUploadKbps":0,"torrentDiskCapGb":20}', 'torrents: limits -> PUT {upload 0, cap 20}', put2);
+  check(JSON.stringify(put2?.body) === '{"torrentUploadKbps":0,"torrentDiskCapGb":20,"torrentLeadMin":10}', 'torrents: limits -> PUT {upload 0, cap 20, lead 10}', put2);
   await page.fill('.torrent-settings [name="torrentDiskCapGb"]', '0');
   await page.click('.tr-limits button[type="submit"]');
   await page.waitForSelector('.torrent-settings .set-note.err');
   check(true, 'torrents: a cap of 0 is refused with a message');
+  await page.fill('.torrent-settings [name="torrentDiskCapGb"]', '20');
+  await page.fill('.torrent-settings [name="torrentLeadMin"]', '61');
+  await page.click('.tr-limits button[type="submit"]');
+  await waitFor(async () => (await texts(page, '.torrent-settings .set-note.err')).some((x) => x.includes('1 to 60')), 'torrents: a lead of 61 minutes is refused with a message');
+  check(true, 'torrents: a lead of 61 minutes is refused with a message');
+  await page.fill('.torrent-settings [name="torrentLeadMin"]', '10');
   // The download folder: empty shows the default as its placeholder, with the drive's free space.
   check((await page.inputValue('.torrent-settings [name="torrentDir"]')) === '', 'torrents: the download folder is empty by default');
   check((await page.getAttribute('.torrent-settings [name="torrentDir"]', 'placeholder')).endsWith('VRCinema\\data\\torrents'), 'torrents: the folder placeholder shows the default folder');
@@ -411,6 +419,32 @@ try {
   await scenario({ torrentItem: { state: 'waitingForDisk', progress: 0, rateBps: 0, etaS: null, ready: false, diskFreeBytes: 15 * 1024 ** 3, needBytes: 20.5 * 1024 ** 3 } });
   await waitFor(async () => (await texts(page, '.qi-torrent')).includes('Not enough free space on the drive (15.0 GB free, needs 20.5 GB)'), 'torrents: the drive-space line');
   check(true, 'torrents: a download waiting for the drive says how much is free and needed');
+  // "Download now": in the menu of a torrent item that is not downloading; not on one that is.
+  await page.click('.qi:has(.qi-torrent.downloading)', { button: 'right' });
+  await page.waitForSelector('.menu [role=menuitem]');
+  check(!(await texts(page, '.menu [role=menuitem]')).includes('Download now'), 'download now: not offered for an item that already downloads');
+  await page.keyboard.press('Escape');
+  await page.click('.qi:has(.qi-torrent.waitingForDisk)', { button: 'right' });
+  await page.waitForSelector('.menu [role=menuitem]');
+  const dlId = await page.$eval('.qi:has(.qi-torrent.waitingForDisk)', (e) => e.getAttribute('data-id'));
+  m = await mark();
+  await page.click('.menu [role=menuitem]:has-text("Download now")');
+  await waitFor(async () => (await since(m)).some((r) => r.method === 'POST' && r.path === `/api/admin/channels/main/items/${dlId}/download-now`), 'download now: the menu action posts to …/items/{id}/download-now');
+  check(true, 'download now: the menu action posts to …/items/{id}/download-now');
+  await waitFor(async () => (await texts(page, '.qi-torrent')).some((x) => x.startsWith('Downloading 1 %')), 'download now: the item shows its progress');
+  check(true, 'download now: the item shows its progress');
+  // The film on air: the downloaded part is a lighter band on the progress track, with a line of text.
+  await scenario({ onAirTorrent: { state: 'downloading', progress: 0.63, rateBps: 4100000, etaS: 100, ready: true } });
+  await waitFor(async () => (await count(page, '.track .dl-band')) === 1, 'on air: the player bar shows the downloaded band');
+  check((await page.$eval('.track .dl-band', (e) => e.style.width)) === '63%', 'on air: the band is 63 % of the track', await page.$eval('.track .dl-band', (e) => e.style.width));
+  check((await text(page, '.dl-text')) === 'Downloaded 63 % · 4.1 MB/s', 'on air: the text says "Downloaded 63 % · 4.1 MB/s"', await text(page, '.dl-text'));
+  await page.screenshot({ path: join(shots, 'torrents-player-bar-en.png') });
+  await scenario({ onAirTorrent: { state: 'complete', progress: 1, rateBps: 0, etaS: null, ready: true } });
+  await waitFor(async () => (await texts(page, '.dl-text')).includes('Downloaded'), 'on air: a complete download says only "Downloaded"');
+  check(true, 'on air: a complete download says only "Downloaded"');
+  await scenario({ onAirTorrent: null });
+  await waitFor(async () => (await count(page, '.dl-text')) === 0 && (await count(page, '.dl-band')) === 0, 'on air: no band or text for a film that is not a torrent');
+  check(true, 'on air: no band or text for a film that is not a torrent');
 
   // ---------- A magnet link: no title search; refused while torrents are off ----------
   await scenario({ settingsPatch: { torrentsEnabled: false } });

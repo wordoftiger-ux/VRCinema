@@ -53,6 +53,10 @@ pub trait TorrentGate: Send + Sync {
     fn download_error(&self, _item: &QueueItem) -> Option<Msg> {
         None
     }
+    /// How long before its turn the next torrent item starts downloading (seconds).
+    fn lead_s(&self) -> f64 {
+        300.0
+    }
 }
 
 /// ffprobe of a film's length at an address (`None`: could not tell).
@@ -173,6 +177,10 @@ impl HubGate {
 }
 
 impl TorrentGate for HubGate {
+    fn lead_s(&self) -> f64 {
+        self.hub.settings().torrent_lead_min as f64 * 60.0
+    }
+
     fn ensure_started(&self, item: &QueueItem) -> bool {
         if !self.hub.enabled() {
             return false;

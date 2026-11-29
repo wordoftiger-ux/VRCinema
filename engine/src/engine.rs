@@ -78,6 +78,11 @@ pub enum Command {
     ApplyTracks {
         item_id: i64,
     },
+    /// Starts the download of queued torrent item `item_id` now, whatever its place in the
+    /// queue (see [`Channel::download_now`]).
+    DownloadNow {
+        item_id: i64,
+    },
 }
 
 /// What HTTP reads: the state right after the latest tick.
@@ -134,6 +139,10 @@ pub trait ChannelControl: SegmentSource + Send {
     fn apply_ticker_code(&mut self, public_url: &str);
     /// The owner chose the tracks of an item (test doubles: nothing happens).
     fn apply_tracks(&mut self, item_id: i64) {
+        let _ = item_id;
+    }
+    /// The owner asked to download a queued torrent item now (test doubles: nothing happens).
+    fn download_now(&mut self, item_id: i64) {
         let _ = item_id;
     }
     /// Called every tick before the broadcaster (runs a seek once its quiet has passed).
@@ -212,6 +221,9 @@ impl ChannelControl for Channel {
     }
     fn apply_tracks(&mut self, item_id: i64) {
         Channel::apply_tracks(self, item_id)
+    }
+    fn download_now(&mut self, item_id: i64) {
+        Channel::download_now(self, item_id)
     }
     fn on_tick(&mut self) {
         Channel::on_tick(self)
@@ -559,7 +571,8 @@ where
                     | Command::PlayNow { .. }
                     | Command::ApplyTicker
                     | Command::ApplyTickerCode { .. }
-                    | Command::ApplyTracks { .. } => {}
+                    | Command::ApplyTracks { .. }
+                    | Command::DownloadNow { .. } => {}
                 }
                 let play_now = matches!(command, Command::PlayNow { .. });
                 match guarded(|| core.apply(command)) {
@@ -659,6 +672,10 @@ impl<C: ChannelControl> Core<C> {
             }
             Command::ApplyTracks { item_id } => {
                 self.channel.apply_tracks(item_id);
+                Ok(())
+            }
+            Command::DownloadNow { item_id } => {
+                self.channel.download_now(item_id);
                 Ok(())
             }
         }

@@ -1707,6 +1707,7 @@ pub fn build_router(state: AppState) -> Router {
     .merge(routes_slates::router())
     .merge(routes_thumbs::router())
     .merge(routes_tracks::router())
+    .merge(routes_torrent::admin_router())
     .merge(viewer_lists::admin_router())
     .merge(routes_addons::router())
     .route_layer(middleware::from_fn_with_state(

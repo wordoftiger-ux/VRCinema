@@ -17,8 +17,9 @@ use axum::routing::get;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use super::{ApiError, AppState};
-use crate::db::QueueItem;
+use super::{ApiError, ApiResult, AppState, json_ok};
+use crate::db::{ItemStatus, QueueItem, QueueRepo};
+use crate::engine::Command;
 use crate::torrent::hub::StreamSlot;
 use crate::torrent::{FileStream, TorrentState, parse_magnet};
 
@@ -26,6 +27,14 @@ const CHUNK: usize = 64 * 1024;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new().route("/internal/torrent/{token}/{hash}", get(stream))
+}
+
+/// The owner's route (behind the session cookie).
+pub(super) fn admin_router() -> Router<AppState> {
+    Router::new().route(
+        "/api/admin/channels/main/items/{id}/download-now",
+        axum::routing::post(download_now),
+    )
 }
 
 fn not_found() -> ApiError {
@@ -261,4 +270,35 @@ pub(crate) fn add_torrent_status(
             map.insert("torrent".into(), torrent_json(state, item, window));
         }
     }
+}
+
+/// `POST /api/admin/channels/main/items/{id}/download-now`: a queued torrent item starts
+/// downloading at once, whatever its place in the queue and the lead time (the disk check
+/// still applies). 404: no such item; 409: not a magnet item or not queued.
+async fn download_now(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    let no_item = || ApiError::coded(StatusCode::NOT_FOUND, "no_such_item", &[]);
+    let id: i64 = id.trim().parse().map_err(|_| no_item())?;
+    let item = state
+        .with_db(|c| QueueRepo::new(c).get(id))?
+        .filter(|i| i.channel_id == state.channel_id)
+        .ok_or_else(no_item)?;
+    if !crate::resolver::torrent::is_magnet(&item.source_url) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "not_a_torrent_item",
+            &[],
+        ));
+    }
+    if item.status != ItemStatus::Queued {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "item_not_queued",
+            &[],
+        ));
+    }
+    if !state.torrents.enabled() {
+        return Err(ApiError::bad_request("torrents_disabled"));
+    }
+    state.send_command(Command::DownloadNow { item_id: item.id });
+    Ok(json_ok(&json!({"ok": true})))
 }

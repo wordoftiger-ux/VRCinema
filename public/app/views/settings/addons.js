@@ -74,14 +74,14 @@ function Torrents() {
   const { windowed, known } = useAccess();
   const [note, say] = useNote();
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ up: '200', cap: '50' });
+  const [form, setForm] = useState({ up: '200', cap: '50', lead: '5' });
   const [dir, setDir] = useState('');
   useEffect(() => {
     loadChannelSettings();
   }, []);
-  const key = JSON.stringify([settings?.torrentUploadKbps, settings?.torrentDiskCapGb]);
+  const key = JSON.stringify([settings?.torrentUploadKbps, settings?.torrentDiskCapGb, settings?.torrentLeadMin]);
   useEffect(() => {
-    if (settings) setForm({ up: String(settings.torrentUploadKbps), cap: String(settings.torrentDiskCapGb) });
+    if (settings) setForm({ up: String(settings.torrentUploadKbps), cap: String(settings.torrentDiskCapGb), lead: String(settings.torrentLeadMin ?? 5) });
   }, [key]);
   useEffect(() => {
     if (settings) setDir(settings.torrentDir ?? '');
@@ -96,10 +96,11 @@ function Torrents() {
     e.preventDefault();
     const up = Number(form.up);
     const cap = Number(form.cap);
-    if (!Number.isInteger(up) || up < 0 || up > 1000000 || !Number.isInteger(cap) || cap < 1 || cap > 100000) {
+    const lead = Number(form.lead);
+    if (!Number.isInteger(up) || up < 0 || up > 1000000 || !Number.isInteger(cap) || cap < 1 || cap > 100000 || !Number.isInteger(lead) || lead < 1 || lead > 60) {
       return say('err', t('settings.torrents.invalid'));
     }
-    save({ torrentUploadKbps: up, torrentDiskCapGb: cap }, t('settings.torrents.saved'));
+    save({ torrentUploadKbps: up, torrentDiskCapGb: cap, torrentLeadMin: lead }, t('settings.torrents.saved'));
   };
   const submitDir = (e) => {
     e.preventDefault();
@@ -121,9 +122,13 @@ function Torrents() {
           <label class="limit"><span>${t('settings.torrents.cap')}</span>
             <input type="number" class="num" name="torrentDiskCapGb" min="1" step="1" value=${form.cap}
               onInput=${(e) => setForm({ ...form, cap: e.currentTarget.value })} /></label>
+          <label class="limit"><span>${t('settings.torrents.lead')}</span>
+            <input type="number" class="num" name="torrentLeadMin" min="1" max="60" step="1" value=${form.lead}
+              onInput=${(e) => setForm({ ...form, lead: e.currentTarget.value })} /></label>
           <button type="submit" class="btn" disabled=${busy}>${t('settings.torrents.save')}</button>
         </form>
         <p class="set-sub">${t('settings.torrents.upload_hint')}</p>
+        <p class="set-sub">${t('settings.torrents.lead_hint')}</p>
         ${windowed
           ? html`<form class="inline wide tr-dir" onSubmit=${submitDir} noValidate>
                 <label class="limit"><span>${t('settings.torrents.dir')}</span>

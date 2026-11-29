@@ -43,6 +43,7 @@ pub const VIDEO_EXTENSIONS: [&str; 9] = [
 ];
 pub const DEFAULT_UPLOAD_KBPS: u64 = 200;
 pub const DEFAULT_DISK_CAP_GB: u64 = 50;
+pub const DEFAULT_LEAD_MIN: u64 = 5;
 /// A start needs this much free space on the drive beyond what is still to be downloaded.
 pub const FREE_SPACE_MARGIN: u64 = 2 * 1024 * 1024 * 1024;
 /// A download whose drive has less free space than this fails (it could not go on writing).

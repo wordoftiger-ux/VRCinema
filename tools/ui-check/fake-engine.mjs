@@ -212,6 +212,7 @@ export function startFakeEngine(port = 8193, { hlsDir = null, hlsDir2 = null, pr
     torrentsEnabled: false,
     torrentUploadKbps: 200,
     torrentDiskCapGb: 50,
+    torrentLeadMin: 5,
     torrentDir: '',
     viewerUploads: false,
     viewerUploadMaxMb: 50,
@@ -593,7 +594,7 @@ torrent`, torrent: true });
       link: s.link ?? null,
       // Scenario `obs`: the OBS stream's state (off, waiting, live, brb).
       obs: { state: s.obs ?? 'off' },
-      playing: withThumbs(current ? [{ ...item(7, current.title), status: 'playing', sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }] : []),
+      playing: withThumbs(current ? [{ ...item(7, current.title), status: 'playing', sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', ...(s.onAirTorrent ? { torrent: s.onAirTorrent } : {}) }] : []),
       queue: withThumbs(s.queue),
       pending: withThumbs(s.pendingItems),
       loading: s.loading ?? null,
@@ -1636,6 +1637,14 @@ torrent`, torrent: true });
       if (!s.blocks.some((x) => x.id === payload?.id)) return coded(res, 404, 'block_not_found', 'This device is not blocked.');
       s.blocks = s.blocks.filter((x) => x.id !== payload.id);
       for (const n of s.nicks) if (n.blockId === payload.id) Object.assign(n, { blocked: false, blockId: null });
+      return json(res, 200, { ok: true });
+    }
+    const dlRoute = path.match(/^\/api\/admin\/channels\/main\/items\/(\d+)\/download-now$/);
+    if (dlRoute && req.method === 'POST') {
+      const it = s.queue.find((x) => x.id === Number(dlRoute[1]));
+      if (!it) return coded(res, 409, 'item_not_queued', 'This item is not waiting in the queue.');
+      if (!it.torrent) return coded(res, 409, 'not_a_torrent_item', 'This item is not a torrent film.');
+      it.torrent = { ...it.torrent, state: 'downloading', progress: it.torrent.progress || 0.01, rateBps: 1500000 };
       return json(res, 200, { ok: true });
     }
     if (path.startsWith('/api/admin/addons')) return addonRoute(res, req, path, url, payload);

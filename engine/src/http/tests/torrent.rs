@@ -462,3 +462,70 @@ async fn stream_route_refuses_non_loopback() {
     let other = format!("/internal/torrent/{}/{}", hub.token(), "f".repeat(40));
     assert_eq!(h.send(get(&other)).await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn download_now_commands_the_channel_for_a_queued_magnet_only() {
+    let hub = hub(Arc::default());
+    let mut h = harness(&hub);
+    let cookie = h.login().await;
+    let url = |id: i64| format!("/api/admin/channels/main/items/{id}/download-now");
+    let post = |id: i64| call("POST", &url(id)).cookie(&cookie);
+
+    put_enabled(&h, &cookie, true).await;
+    let r = add_magnet(&h, &cookie).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    let magnet = h.list(ItemStatus::Queued)[0].id;
+    let plain = h.add("plain", ItemStatus::Queued);
+    h.commands();
+
+    let r = h.send(call("POST", &url(magnet))).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = h.send(post(9999)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Not a torrent item: 409, no command.
+    let r = h.send(post(plain.id)).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.json()["code"], "not_a_torrent_item");
+    assert!(h.commands().is_empty());
+
+    let r = h.send(post(magnet)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        h.commands(),
+        [crate::engine::Command::DownloadNow { item_id: magnet }]
+    );
+
+    // Not queued any more: 409.
+    h.with_db(|c| {
+        crate::db::QueueRepo::new(c)
+            .finish(magnet, ItemStatus::Played, None)
+            .unwrap()
+    });
+    let r = h.send(post(magnet)).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.json()["code"], "item_not_queued");
+    assert!(h.commands().is_empty());
+}
+
+#[tokio::test]
+async fn the_lead_time_setting_is_one_to_sixty_minutes() {
+    let hub = hub(Arc::default());
+    let h = harness(&hub);
+    let cookie = h.login().await;
+    let put = |v: serde_json::Value| {
+        h.send(
+            call("PUT", "/api/admin/channels/main/settings")
+                .cookie(&cookie)
+                .json(json!({ "torrentLeadMin": v })),
+        )
+    };
+    let r = put(json!(10)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["torrentLeadMin"], 10);
+    assert_eq!(hub.settings().torrent_lead_min, 10);
+    for bad in [json!(0), json!(61), json!("5")] {
+        let r = put(bad).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(hub.settings().torrent_lead_min, 10);
+}
