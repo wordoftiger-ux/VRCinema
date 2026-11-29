@@ -644,6 +644,8 @@ async fn a_torrent_with_an_unsafe_file_path_is_refused_before_it_is_added() {
         "NUL.txt",
         "dir/com1.mkv",
         "lpt9",
+        "COM¹.mkv",
+        "dir/lpt³",
         "film.mkv.",
         "film.mkv ",
         "a//b.mkv",
@@ -960,4 +962,34 @@ async fn live_stream_survives_completion() {
         "completion must happen mid-stream for the experiment"
     );
     assert_eq!(read, total, "the stream ended early");
+}
+
+#[tokio::test]
+async fn trackers_whose_name_points_into_the_home_network_are_dropped() {
+    let resolver = crate::rules::TableHostResolver::new(&[
+        ("tracker.example", &["93.184.216.34"]),
+        ("nas.example", &["192.168.1.20"]),
+        ("both.example", &["93.184.216.34", "127.0.0.1"]),
+    ]);
+    let m = MagnetRef {
+        info_hash: HASH.into(),
+        name: None,
+        trackers: vec![
+            "udp://tracker.example:1337/announce".into(),
+            "http://nas.example/announce".into(),
+            "https://both.example/announce".into(),
+            "udp://unknown.example:80".into(),
+            "udp://93.184.216.35:80".into(),
+        ],
+        file_idx: None,
+    };
+    let m = m.without_private_trackers(&resolver).await;
+    assert_eq!(
+        m.trackers,
+        [
+            "udp://tracker.example:1337/announce",
+            "udp://unknown.example:80",
+            "udp://93.184.216.35:80"
+        ]
+    );
 }

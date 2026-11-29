@@ -246,7 +246,10 @@ impl TorrentHub {
 
     /// Starts the torrent of `magnet` (waits for its file list: may take minutes).
     pub async fn start(&self, magnet: &str) -> Result<String, Msg> {
-        let m = parse_magnet(magnet).ok_or_else(|| Msg::error("torrent_bad_magnet"))?;
+        let m = parse_magnet(magnet)
+            .ok_or_else(|| Msg::error("torrent_bad_magnet"))?
+            .without_private_trackers(&crate::rules::SystemHostResolver)
+            .await;
         self.manager().await?.start(&m).await?;
         Ok(m.info_hash)
     }

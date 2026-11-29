@@ -89,6 +89,33 @@ pub struct MagnetRef {
 }
 
 impl MagnetRef {
+    /// The same reference without the trackers whose name points into the owner's network
+    /// (any address of it not public): [`is_safe_tracker`] sees only the text of a name.
+    /// A name that does not resolve stays (its announce simply fails).
+    pub async fn without_private_trackers(
+        mut self,
+        resolver: &dyn crate::rules::HostResolver,
+    ) -> Self {
+        let checks = self.trackers.iter().map(|t| async move {
+            let host = url::Url::parse(t)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()));
+            match host {
+                Some(h) if h.parse::<std::net::IpAddr>().is_err() => {
+                    match resolver.lookup(&h).await {
+                        Ok(ips) => ips.iter().all(|ip| crate::rules::is_public_ip(*ip)),
+                        Err(_) => true,
+                    }
+                }
+                _ => true,
+            }
+        });
+        let keep = futures_util::future::join_all(checks).await;
+        let mut keep = keep.into_iter();
+        self.trackers.retain(|_| keep.next().unwrap_or(false));
+        self
+    }
+
     /// The magnet link of this reference (`xt`, `dn`, `tr`…, `so`).
     pub fn to_link(&self) -> String {
         build_magnet(
@@ -264,9 +291,17 @@ fn is_reserved_name(component: &str) -> bool {
     match stem.as_str() {
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
         s => {
-            (s.starts_with("COM") || s.starts_with("LPT"))
-                && s.len() == 4
-                && matches!(s.as_bytes()[3], b'1'..=b'9')
+            // COM1..COM9 and LPT1..LPT9, and the superscript digits Windows reserves too
+            // (`COM¹`, `LPT³`).
+            let digit = s
+                .strip_prefix("COM")
+                .or_else(|| s.strip_prefix("LPT"))
+                .unwrap_or_default();
+            let mut chars = digit.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('1'..='9' | '¹' | '²' | '³'), None)
+            )
         }
     }
 }
