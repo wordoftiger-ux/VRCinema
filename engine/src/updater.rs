@@ -24,9 +24,21 @@ pub fn last_line(stdout: &str, stderr: &str) -> String {
         .to_string()
 }
 
+/// The arguments of a self-update: no configuration, no plugins, the stable channel.
+pub fn update_args() -> Vec<std::ffi::OsString> {
+    crate::resolver::ytdlp::SAFE_ARGS
+        .iter()
+        .chain(&["-U"])
+        .map(std::ffi::OsString::from)
+        .collect()
+}
+
 /// One update attempt; logs the outcome.
 pub async fn update_ytdlp(path: &Path, log: &LogFn) {
-    match run_process(path, &["-U".into()], UPDATE_TIMEOUT).await {
+    // No configuration file: one could point `--update-to` at another publisher. yt-dlp checks
+    // the update against its signed SHA2-256SUMS itself.
+    let args = update_args();
+    match run_process(path, &args, UPDATE_TIMEOUT).await {
         Ok(out) => {
             log(Msg::new("log.ytdlp_update").arg("line", last_line(&out.stdout, &out.stderr)))
         }
@@ -57,5 +69,10 @@ mod tests {
         );
         assert_eq!(last_line("a\r\n", "b\r\n  \r\n"), "b");
         assert_eq!(last_line("", ""), "");
+    }
+
+    #[test]
+    fn the_self_update_reads_no_configuration() {
+        assert_eq!(update_args(), ["--ignore-config", "--no-plugin-dirs", "-U"]);
     }
 }

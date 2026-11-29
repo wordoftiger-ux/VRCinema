@@ -92,6 +92,19 @@ pub struct ClipFactoryDeps {
     /// Whether the media of a viewer's link is checked (always, but with the fake resolver of
     /// the black-box tests, whose media are local files).
     pub check_viewer_media: bool,
+    /// The resolver of viewers' links (no owner cookies; the egress filter); `None`: the same
+    /// as `resolver`.
+    pub viewer_resolver: Option<Arc<dyn MediaResolver>>,
+}
+
+impl ClipFactoryDeps {
+    /// The resolver for a source: a viewer's goes through [`Self::viewer_resolver`].
+    fn resolver_for(&self, viewer: bool) -> &dyn MediaResolver {
+        match &self.viewer_resolver {
+            Some(r) if viewer => r.as_ref(),
+            _ => self.resolver.as_ref(),
+        }
+    }
 }
 
 /// Log entry written when a clip starts.
@@ -242,7 +255,11 @@ async fn fetch_subtitles(
         crate::resolver::ytdlp::subtitle_file(&crate::resolver::ytdlp::files_of(&stem), lang);
     let file = match cached {
         Some(file) => file,
-        None => match d.resolver.subtitles(&item.source_url, lang, &stem).await {
+        None => match d
+            .resolver_for(item.added_by == AddedBy::Public)
+            .subtitles(&item.source_url, lang, &stem)
+            .await
+        {
             None => return None,
             Some(Ok(Some(file))) => file,
             Some(Ok(None)) => {
@@ -970,7 +987,11 @@ async fn probe_or_fallback(
     let Some(client) = client.filter(|_| error.access_denied()) else {
         return Ok(Err(error));
     };
-    let Some(again) = d.resolver.resolve_with_fallback_client(source).await else {
+    let Some(again) = d
+        .resolver_for(viewer)
+        .resolve_with_fallback_client(source)
+        .await
+    else {
         return Ok(Err(error));
     };
     if let Some(log) = &d.log {
@@ -1028,7 +1049,11 @@ async fn resolve_and_probe(
     viewer: bool,
     loading: Option<&LoadStages>,
 ) -> Result<Probed, Msg> {
-    let stream = d.resolver.resolve(source).await.map_err(|e| e.0)?;
+    let stream = d
+        .resolver_for(viewer)
+        .resolve(source)
+        .await
+        .map_err(|e| e.0)?;
     remember_thumbnail(d, item, &stream);
     let stream = checked_inputs(d, viewer, source, stream).await?;
     let live = item.is_live || stream.is_live;
@@ -1042,7 +1067,7 @@ async fn resolve_and_probe(
     if !live && is_tiktok(source) {
         downloading();
         if let Some(found) =
-            download_and_probe(d, downloads, prober, item, source, duration_s).await
+            download_and_probe(d, downloads, prober, item, source, viewer, duration_s).await
         {
             return found;
         }
@@ -1053,7 +1078,7 @@ async fn resolve_and_probe(
         // that fails too, the refusal is what the start fails with.
         Err(error) if !live && error.access_denied() => {
             downloading();
-            match download_and_probe(d, downloads, prober, item, source, duration_s).await {
+            match download_and_probe(d, downloads, prober, item, source, viewer, duration_s).await {
                 Some(Ok(found)) => Ok(found),
                 _ => Err(error.message()),
             }
@@ -1070,16 +1095,53 @@ async fn download_and_probe(
     prober: &dyn VideoProber,
     item: &QueueItem,
     source: &str,
+    viewer: bool,
     duration_s: Option<f64>,
 ) -> Option<Result<Probed, Msg>> {
     let stem = match downloads.stem(item.id) {
         Ok(stem) => stem,
         Err(e) => return Some(Err(Msg::error("source_message").arg("detail", e))),
     };
-    Some(match d.resolver.download(source, &stem).await? {
-        Ok(file) => probe_download(d, prober, downloads.adopt(item.id, file), duration_s).await,
-        Err(e) => Err(e.0),
-    })
+    Some(
+        match d.resolver_for(viewer).download(source, &stem).await? {
+            Ok(found) => {
+                match checked_download_sources(d.host_resolver.as_ref(), viewer, &found.sources)
+                    .await
+                {
+                    Ok(()) => {
+                        probe_download(d, prober, downloads.adopt(item.id, found.file), duration_s)
+                            .await
+                    }
+                    Err(msg) => {
+                        let _ = std::fs::remove_file(&found.file);
+                        Err(msg)
+                    }
+                }
+            }
+            Err(e) => Err(e.0),
+        },
+    )
+}
+
+/// A viewer's download airs only when every address yt-dlp fetched it from passes the
+/// home-network check (it extracts the link again for a download, so these are not the
+/// addresses checked before); no addresses at all is refused too.
+async fn checked_download_sources(
+    hosts: &dyn HostResolver,
+    viewer: bool,
+    sources: &[String],
+) -> Result<(), Msg> {
+    if !viewer {
+        return Ok(());
+    }
+    if sources.is_empty() {
+        return Err(Msg::error("download_sources_unknown"));
+    }
+    let raw: Vec<&str> = sources.iter().map(String::as_str).collect();
+    check_media_urls(&raw, hosts)
+        .await
+        .map(|_| ())
+        .map_err(|e| Msg::error(e.code()))
 }
 
 /// Probes a downloaded film (a new one, or the item's earlier download on a resume or a seek).
@@ -1920,7 +1982,7 @@ pub fn countdown_graph_on(backdrop: Backdrop<'_>, font: Option<&str>, total_s: f
         let shadow = text_shadow(backdrop);
         let common = format!("fontfile={font}{shadow}:x=(w-text_w)/2");
         chain.push(format!(
-            "drawtext={common}:fontcolor=0xb8bcc8:textfile=title.txt:fontsize=64:y=(h/2)-260"
+            "drawtext={common}:fontcolor=0xb8bcc8:textfile=title.txt:expansion=none:fontsize=64:y=(h/2)-260"
         ));
         chain.push(format!(
             "drawtext={common}:fontcolor=white:textfile=timer.txt:fontsize=220:y=(h/2)-150"
@@ -2519,6 +2581,44 @@ impl ClipFactory for RealClipFactory {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_viewers_download_airs_only_from_public_addresses() {
+        let hosts = crate::rules::TableHostResolver::new(&[
+            ("v16.tiktokcdn.com", &["93.184.216.34"]),
+            ("nas.example", &["192.168.1.20"]),
+        ]);
+        let urls = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let public = urls(&["https://v16.tiktokcdn.com/a.mp4"]);
+        assert_eq!(
+            checked_download_sources(&hosts, true, &public).await,
+            Ok(())
+        );
+        let lan = urls(&[
+            "https://v16.tiktokcdn.com/v.mp4",
+            "http://nas.example/cam.mp4",
+        ]);
+        let refused = checked_download_sources(&hosts, true, &lan)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), Some("local_address"));
+        let literal = urls(&["http://127.0.0.1:8080/x.mp4"]);
+        assert!(
+            checked_download_sources(&hosts, true, &literal)
+                .await
+                .is_err()
+        );
+        // yt-dlp named no address: refused too.
+        assert_eq!(
+            checked_download_sources(&hosts, true, &[])
+                .await
+                .unwrap_err()
+                .code(),
+            Some("download_sources_unknown")
+        );
+        // The owner's own items may come from the home network.
+        assert_eq!(checked_download_sources(&hosts, false, &lan).await, Ok(()));
+    }
+
     /// Subtitles slower than the clip's wait: the start goes on without them well within the
     /// channel's start timeout (120 s), the extraction keeps running, and later starts take
     /// its file at once.
@@ -2748,6 +2848,7 @@ mod tests {
             public_url: crate::live::LiveValue::new("https://kanal.example.com".to_string()),
             host_resolver: Arc::new(crate::rules::TableHostResolver::new(&[])),
             check_viewer_media: true,
+            viewer_resolver: None,
         });
         Fixture {
             _dir: dir,
@@ -2819,6 +2920,7 @@ mod tests {
             public_url: crate::live::LiveValue::new(String::new()),
             host_resolver: Arc::new(hosts),
             check_viewer_media: true,
+            viewer_resolver: None,
         })
     }
 
@@ -3093,6 +3195,7 @@ mod tests {
             public_url: crate::live::LiveValue::new(String::new()),
             host_resolver: Arc::new(hosts),
             check_viewer_media: true,
+            viewer_resolver: None,
         })
         .with_prober(Arc::new(FakeProber {
             denied,

@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -57,15 +57,69 @@ impl ProcessError {
 /// spawning thread, and tokio blocking threads come and go); we rely on `kill_on_drop`, and for
 /// an abrupt death on the service manager: the systemd unit (`deploy/vrcinema.service`) uses
 /// `KillMode=control-group`, Docker ends the container's processes.
+///
+/// Every child starts in the app's own working folder ([`child_dir`]), never in this program's
+/// working directory: started from Explorer that is the folder of the exe (often `Downloads`),
+/// where a planted `yt-dlp.conf` or `deno.json` would be read. A caller needing another folder
+/// (a clip's) sets its own with `current_dir` after this.
 pub fn command(cmd: &Path) -> Command {
-    let mut command = Command::new(cmd);
+    let mut command = Command::new(absolute_program(cmd));
     command.kill_on_drop(true);
+    command.current_dir(child_dir());
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+/// The working folder of every child, set by [`set_child_dir`] (the server: `<data>/work`).
+static CHILD_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Name of the folder under the system's temp folder used until [`set_child_dir`] is called
+/// (the tools manager and the setup run before the server).
+const FALLBACK_CHILD_DIR: &str = "vrcinema-work";
+
+/// Makes `dir` (created if missing) the working folder of every child started from now on.
+pub fn set_child_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let dir = std::path::absolute(dir)?;
+    *CHILD_DIR
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
+    Ok(())
+}
+
+/// The working folder children start in: the one set by [`set_child_dir`], else
+/// `<system temp>/vrcinema-work` (created on demand; the temp folder itself if that fails).
+pub fn child_dir() -> PathBuf {
+    if let Some(dir) = CHILD_DIR
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .filter(|d| d.is_dir())
+    {
+        return dir;
+    }
+    let temp = std::env::temp_dir();
+    let dir = temp.join(FALLBACK_CHILD_DIR);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        dir
+    } else {
+        temp
+    }
+}
+
+/// A program given by a relative path with a folder in it (`bin/ffmpeg`, `.env` mode) is
+/// resolved against this program's working directory, as before children got their own
+/// folder; a bare name (`ffmpeg`) stays a search of `PATH`.
+fn absolute_program(cmd: &Path) -> PathBuf {
+    let bare = cmd.components().count() <= 1;
+    if cmd.is_absolute() || bare {
+        return cmd.to_path_buf();
+    }
+    std::path::absolute(cmd).unwrap_or_else(|_| cmd.to_path_buf())
 }
 
 /// Spawns `cmd` (built with [`command`]) and, on Windows, attaches the child to the
@@ -538,6 +592,39 @@ mod tests {
     #[cfg(unix)]
     fn sleeper() -> (std::path::PathBuf, Vec<OsString>) {
         ("sleep".into(), vec!["60".into()])
+    }
+
+    #[tokio::test]
+    async fn children_start_in_the_apps_own_folder_not_this_programs() {
+        #[cfg(windows)]
+        let (cmd, args) = shell("cd");
+        #[cfg(unix)]
+        let (cmd, args) = shell("pwd");
+        let out = run_process(&cmd, &args, Duration::from_secs(30))
+            .await
+            .unwrap();
+        let printed = PathBuf::from(out.stdout.trim());
+        let expected = child_dir();
+        assert_eq!(
+            printed.canonicalize().unwrap(),
+            expected.canonicalize().unwrap()
+        );
+        assert_ne!(
+            printed.canonicalize().unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn programs_with_a_relative_folder_are_made_absolute_bare_names_stay() {
+        assert_eq!(
+            absolute_program(Path::new("ffmpeg")),
+            PathBuf::from("ffmpeg")
+        );
+        let rel = Path::new("bin").join("ffmpeg");
+        let abs = absolute_program(&rel);
+        assert!(abs.is_absolute());
+        assert!(abs.ends_with(&rel));
     }
 
     #[tokio::test]

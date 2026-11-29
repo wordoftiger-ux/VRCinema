@@ -936,6 +936,7 @@ mod tests {
             public_url: crate::live::LiveValue::new(String::new()),
             host_resolver: Arc::new(crate::rules::TableHostResolver::new(&[])),
             check_viewer_media: true,
+            viewer_resolver: None,
         });
         let slate = |name: &str| SegmentInfo {
             path: tmp.path().join(name),

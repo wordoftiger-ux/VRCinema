@@ -50,6 +50,14 @@ impl From<crate::library::LibraryError> for ResolveError {
     }
 }
 
+/// A film downloaded by yt-dlp ([`MediaResolver::download`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    pub file: PathBuf,
+    /// The addresses yt-dlp fetched the film from (its formats' URLs; empty: unknown).
+    pub sources: Vec<String>,
+}
+
 /// Future returned by injectable duration probes (`None` = unknown).
 pub type ProbeFuture = Pin<Box<dyn Future<Output = Option<f64>> + Send>>;
 
@@ -88,10 +96,10 @@ pub trait MediaResolver: Send + Sync {
         None
     }
 
-    /// Downloads the film behind `url` into a file `<stem>.<ext>` and returns its path, for a
-    /// site whose media addresses only yt-dlp itself may fetch (TikTok); `None`: this resolver
-    /// cannot (everything but yt-dlp).
-    async fn download(&self, _url: &str, _stem: &Path) -> Option<Result<PathBuf, ResolveError>> {
+    /// Downloads the film behind `url` into a file `<stem>.<ext>` and returns its path and the
+    /// addresses it came from, for a site whose media addresses only yt-dlp itself may fetch
+    /// (TikTok); `None`: this resolver cannot (everything but yt-dlp).
+    async fn download(&self, _url: &str, _stem: &Path) -> Option<Result<Downloaded, ResolveError>> {
         None
     }
 
@@ -238,7 +246,7 @@ impl MediaResolver for CompositeResolver {
         self.pick(url).ok()?.js_runtime_passed(url)
     }
 
-    async fn download(&self, url: &str, stem: &Path) -> Option<Result<PathBuf, ResolveError>> {
+    async fn download(&self, url: &str, stem: &Path) -> Option<Result<Downloaded, ResolveError>> {
         self.pick(url).ok()?.download(url, stem).await
     }
 

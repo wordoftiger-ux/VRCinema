@@ -187,6 +187,13 @@ pub(crate) fn lan_addresses() -> Vec<Ipv4Addr> {
         .collect()
 }
 
+/// The resolvers of the owner's links and of viewers' links.
+pub(crate) struct Resolvers {
+    pub owner: Arc<dyn MediaResolver>,
+    /// Viewers' links: yt-dlp without the owner's cookies, no disk files or magnets.
+    pub viewer: Arc<dyn MediaResolver>,
+}
+
 fn build_resolver(
     config: &AppConfig,
     root: &Path,
@@ -195,42 +202,54 @@ fn build_resolver(
     live: &LiveSettings,
     log: &SharedLogFn,
     torrents: &Arc<crate::torrent::hub::TorrentHub>,
-) -> anyhow::Result<Arc<dyn MediaResolver>> {
+) -> anyhow::Result<Resolvers> {
     if let Some(path) = fake {
         log(Msg::new("log.fake_resolver").arg("path", path.display()));
-        return Ok(Arc::new(FakeResolver::from_file(path)?));
+        let fake: Arc<dyn MediaResolver> = Arc::new(FakeResolver::from_file(path)?);
+        return Ok(Resolvers {
+            owner: Arc::clone(&fake),
+            viewer: fake,
+        });
     }
     let ffprobe = config.ffprobe_path.clone();
-    let pixeldrain_probe: DurationProbe = {
+    let pixeldrain = || -> anyhow::Result<PixeldrainResolver> {
         let ffprobe = ffprobe.clone();
-        Box::new(move |url, headers| {
+        let probe: DurationProbe = Box::new(move |url, headers| {
             let ffprobe = ffprobe.clone();
             Box::pin(async move { probe_duration(&ffprobe, &url, &headers).await })
-        })
+        });
+        Ok(PixeldrainResolver::new(
+            Box::new(ReqwestHttp::new()?),
+            probe,
+            config.pixeldrain_api_key.clone(),
+        )
+        .with_api_key(live.pixeldrain_api_key.clone()))
     };
-    let pixeldrain = PixeldrainResolver::new(
-        Box::new(ReqwestHttp::new()?),
-        pixeldrain_probe,
-        config.pixeldrain_api_key.clone(),
-    )
-    .with_api_key(live.pixeldrain_api_key.clone());
     let js_runtime = detect_js_runtime(
         config.ytdlp_js_runtime.as_deref(),
         root,
         std::env::var_os("PATH"),
     );
-    let ytdlp = YtDlpResolver::new(
-        config.ytdlp_path.clone(),
-        js_runtime,
-        config.ytdlp_cookies.clone(),
-    )
-    .with_cookies(live.ytdlp_cookies.clone())
-    .with_ffmpeg(config.ffmpeg_path.clone());
+    let ytdlp = || {
+        YtDlpResolver::new(
+            config.ytdlp_path.clone(),
+            js_runtime.clone(),
+            config.ytdlp_cookies.clone(),
+        )
+        .with_cookies(live.ytdlp_cookies.clone())
+        .with_ffmpeg(config.ffmpeg_path.clone())
+    };
     let file_probe = |ffprobe: std::path::PathBuf| -> FileDurationProbe {
         Box::new(move |file| {
             let ffprobe = ffprobe.clone();
             Box::pin(async move { probe_duration(&ffprobe, &file.to_string_lossy(), &[]).await })
         })
+    };
+    let uploads = || {
+        Box::new(crate::uploads::UploadResolver::new(
+            config.data_dir.join(crate::uploads::UPLOADS_DIR),
+            file_probe(ffprobe.clone()),
+        ))
     };
     let local: Option<Box<dyn MediaResolver>> = library.enabled().then(|| {
         Box::new(LocalResolver::new(
@@ -238,21 +257,29 @@ fn build_resolver(
             file_probe(ffprobe.clone()),
         )) as Box<dyn MediaResolver>
     });
-    Ok(Arc::new(
-        CompositeResolver::new(Box::new(pixeldrain), Box::new(ytdlp), local)
-            .with_upload(Box::new(crate::uploads::UploadResolver::new(
-                config.data_dir.join(crate::uploads::UPLOADS_DIR),
-                file_probe(ffprobe.clone()),
-            )))
-            .with_torrent(Box::new(crate::resolver::torrent::TorrentResolver::new(
-                Arc::clone(torrents),
-            )))
-            .with_file(Box::new(FileResolver::new(file_probe(ffprobe)))),
-    ))
+    let owner = CompositeResolver::new(Box::new(pixeldrain()?), Box::new(ytdlp()), local)
+        .with_upload(uploads())
+        .with_torrent(Box::new(crate::resolver::torrent::TorrentResolver::new(
+            Arc::clone(torrents),
+        )))
+        .with_file(Box::new(FileResolver::new(file_probe(ffprobe.clone()))));
+    let viewer = CompositeResolver::new(
+        Box::new(pixeldrain()?),
+        Box::new(ytdlp().for_viewers()),
+        None,
+    )
+    .with_upload(uploads());
+    Ok(Resolvers {
+        owner: Arc::new(owner),
+        viewer: Arc::new(viewer),
+    })
 }
 
 /// The folder of `DATA_DIR` for films yt-dlp downloads before they air (emptied at start).
 pub const TEMP_DIR: &str = "temp";
+
+/// The folder of `DATA_DIR` every child process runs in (emptied at start).
+pub const WORK_DIR: &str = "work";
 
 /// How many ports after the configured one are tried when the fallback is on.
 pub const PORT_FALLBACK_SPAN: u16 = 20;
@@ -323,7 +350,7 @@ fn remove_swapped_slate_sets(slates_dir: &Path) {
 async fn start_channel_loop(
     config: &AppConfig,
     db: &Arc<Mutex<rusqlite::Connection>>,
-    resolver: &Arc<dyn MediaResolver>,
+    resolvers: &Resolvers,
     live: &LiveSettings,
     shared_log: &SharedLogFn,
     connecting: bool,
@@ -371,7 +398,8 @@ async fn start_channel_loop(
 
     let build = {
         let db = Arc::clone(db);
-        let resolver = Arc::clone(resolver);
+        let resolver = Arc::clone(&resolvers.owner);
+        let viewer_resolver = Arc::clone(&resolvers.viewer);
         let config = config.clone();
         let shared_log = Arc::clone(shared_log);
         let encoder = live.encoder.clone();
@@ -403,6 +431,7 @@ async fn start_channel_loop(
                 // The fake resolver (a test mode of black-box tests, no extractor involved)
                 // hands out local files as media.
                 check_viewer_media: !fake_resolver,
+                viewer_resolver: Some(Arc::clone(&viewer_resolver)),
             })
             .with_downloads(downloads.clone())
             .with_capture(Arc::clone(&capture))
@@ -519,7 +548,7 @@ pub async fn run(
     {
         torrents.set_settings(&s.torrent);
     }
-    let resolver = build_resolver(
+    let resolvers = build_resolver(
         &config,
         &root,
         &library,
@@ -528,12 +557,20 @@ pub async fn run(
         &shared_log,
         &torrents,
     )?;
+    let resolver = Arc::clone(&resolvers.owner);
 
     let clips_dir = config.data_dir.join("clips");
     let _ = std::fs::remove_dir_all(&clips_dir);
     std::fs::create_dir_all(&clips_dir)?;
     // Films downloaded by yt-dlp for clips of an earlier run (TikTok).
     let _ = reset_dir(&config.data_dir.join(TEMP_DIR));
+    // The working folder of every child (yt-dlp, ffmpeg, cloudflared, deno): empty and ours,
+    // never the folder the program was started from (a planted `yt-dlp.conf` there).
+    let work = config.data_dir.join(WORK_DIR);
+    let _ = reset_dir(&work);
+    if let Err(e) = crate::process::set_child_dir(&work) {
+        shared_log(Msg::new("log.work_dir_unavailable").arg("error", e));
+    }
 
     // Files viewers send (Settings → Channel): part files of an earlier run go now, the rest
     // once no item needs them.
@@ -586,7 +623,7 @@ pub async fn run(
         let (handle, task, swapper) = start_channel_loop(
             &config,
             &db,
-            &resolver,
+            &resolvers,
             &live,
             &shared_log,
             slates_connecting,
@@ -657,6 +694,7 @@ pub async fn run(
             resolver,
             handle,
         )?
+        .with_viewer_resolver(Arc::clone(&resolvers.viewer))
         .with_library(Some(library))
         .with_log(Arc::clone(&shared_log))
         .with_live(live.clone())

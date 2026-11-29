@@ -9,7 +9,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::{MediaMeta, MediaResolver, PlaylistEntry, ResolveError, ResolvedStream, StreamInput};
+use super::{
+    Downloaded, MediaMeta, MediaResolver, PlaylistEntry, ResolveError, ResolvedStream, StreamInput,
+};
 use crate::i18n::Msg;
 use crate::live::LiveValue;
 use crate::process::{ProcessError, ProcessOutput, run_process, run_process_stoppable};
@@ -225,6 +227,9 @@ pub fn ytdlp_error_message(stderr: &str) -> ResolveError {
 /// The largest film yt-dlp downloads to disk ([`MediaResolver::download`], `--max-filesize`).
 pub const MAX_DOWNLOAD_SIZE: &str = "200M";
 
+/// [`MAX_DOWNLOAD_SIZE`] in bytes, enforced on the files themselves while yt-dlp writes them.
+pub const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
+
 /// How long such a download may take: inside the channel's limit for a start (120 s), which
 /// also covers the resolution before it.
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(100);
@@ -280,6 +285,28 @@ async fn remove_leftovers(stem: &Path) {
 pub fn output_template(stem: &Path) -> OsString {
     let path = stem.to_string_lossy().replace('%', "%%");
     OsString::from(format!("{path}.%(ext)s"))
+}
+
+/// `path` as a yt-dlp output template naming exactly that file (`%` doubled).
+fn escape_template(path: &Path) -> OsString {
+    OsString::from(path.to_string_lossy().replace('%', "%%"))
+}
+
+/// Where a download of `stem` lists the addresses its film comes from (`<stem>-sources.txt`:
+/// not one of [`files_of`], so never taken for the film).
+pub fn sources_file(stem: &Path) -> PathBuf {
+    let mut name = stem.file_name().unwrap_or_default().to_os_string();
+    name.push("-sources.txt");
+    stem.with_file_name(name)
+}
+
+/// Removes a file when dropped (best effort).
+struct RemoveOnDrop<'a>(&'a Path);
+
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
 }
 
 /// What a download of `stem` left in its folder: the film and any unfinished parts.
@@ -375,7 +402,16 @@ pub struct YtDlpResolver {
     /// ffmpeg for merging a download of separate video and audio (`--ffmpeg-location`, given
     /// only when the file exists).
     pub ffmpeg: Option<PathBuf>,
+    /// The owner's cookies are given (`false`: the resolver of viewers' links, whose sites
+    /// must not see the owner's logins nor write into the owner's cookie file).
+    pub use_cookies: bool,
+    /// `--proxy` for every run (the egress filter of viewers' links); `None`: direct.
+    pub proxy: Option<String>,
 }
+
+/// The first arguments of every yt-dlp run: no configuration file (the working folder's
+/// `yt-dlp.conf`, the user's or the one next to the program could add `--exec`) and no plugins.
+pub const SAFE_ARGS: [&str; 2] = ["--ignore-config", "--no-plugin-dirs"];
 
 impl YtDlpResolver {
     pub fn new(path: PathBuf, js_runtime: Option<String>, cookies: Option<PathBuf>) -> Self {
@@ -386,7 +422,21 @@ impl YtDlpResolver {
             timeout: DEFAULT_TIMEOUT,
             runner: Box::new(RealRunner),
             ffmpeg: None,
+            use_cookies: true,
+            proxy: None,
         }
+    }
+
+    /// The resolver of viewers' links: never the owner's cookies.
+    pub fn for_viewers(mut self) -> Self {
+        self.use_cookies = false;
+        self
+    }
+
+    /// Runs yt-dlp through `proxy` (`--proxy`).
+    pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     pub fn with_ffmpeg(mut self, ffmpeg: PathBuf) -> Self {
@@ -407,15 +457,24 @@ impl YtDlpResolver {
 
     /// Full argv: common flags, mode-specific args, `--`, URL (always last).
     fn argv(&self, mode: &[impl AsRef<std::ffi::OsStr>], url: &str) -> Vec<OsString> {
-        let mut args: Vec<OsString> = ["--no-progress", "--no-warnings", "--socket-timeout", "20"]
+        let mut args: Vec<OsString> = SAFE_ARGS
             .iter()
+            .chain(&["--no-progress", "--no-warnings", "--socket-timeout", "20"])
             .map(OsString::from)
             .collect();
+        if let Some(proxy) = self.proxy.as_deref().filter(|p| !p.is_empty()) {
+            args.push("--proxy".into());
+            args.push(proxy.into());
+        }
         if let Some(runtime) = self.runtime() {
             args.push("--js-runtimes".into());
             args.push(runtime.into());
         }
-        if let Some(cookies) = self.cookies.get().filter(|c| !c.as_os_str().is_empty()) {
+        let cookies = self.cookies.get().filter(|c| !c.as_os_str().is_empty());
+        if let Some(cookies) = cookies.filter(|_| self.use_cookies) {
+            // Children run in the app's own folder: a relative path (`.env`) is made absolute
+            // against this program's working directory first.
+            let cookies = std::path::absolute(&cookies).unwrap_or(cookies);
             args.push("--cookies".into());
             args.push(cookies.into());
         }
@@ -461,6 +520,11 @@ impl YtDlpResolver {
             mode.push("--ffmpeg-location".into());
             mode.push(ffmpeg.into());
         }
+        // The addresses the film really comes from, written before the download starts (the
+        // caller checks a viewer's against the home network before the film airs).
+        mode.push("--print-to-file".into());
+        mode.push("before_dl:%(urls)s".into());
+        mode.push(escape_template(&sources_file(stem)));
         mode.push("-o".into());
         mode.push(output_template(stem));
         self.argv(&mode, url)
@@ -491,33 +555,32 @@ impl YtDlpResolver {
         stem: &Path,
         max_size: &str,
         timeout: Duration,
-        max_bytes: Option<u64>,
-    ) -> Result<PathBuf, ResolveError> {
+        max_bytes: u64,
+    ) -> Result<Downloaded, ResolveError> {
         let args = self.download_argv(url, stem, max_size);
         let mut leftovers = Leftovers { stem, keep: None };
-        let out = match max_bytes {
-            None => self.runner.run(&self.path, &args, timeout).await,
-            // Over the limit (or the time) yt-dlp and what it started are stopped and awaited
-            // before their files are removed.
-            Some(max) => {
-                let stop = Box::pin(grown_beyond(stem.to_path_buf(), max));
-                match self
-                    .runner
-                    .run_stoppable(&self.path, &args, timeout, stop)
-                    .await
-                {
-                    Ok(Some(out)) => Ok(out),
-                    Ok(None) => {
-                        remove_leftovers(stem).await;
-                        return Err(ResolveError::new(format!(
-                            "File is larger than max-filesize ({max_size}). Aborting."
-                        )));
-                    }
-                    Err(e) => {
-                        remove_leftovers(stem).await;
-                        Err(e)
-                    }
-                }
+        let sources_path = sources_file(stem);
+        let _ = std::fs::remove_file(&sources_path);
+        let _sources_gone = RemoveOnDrop(&sources_path);
+        // Over the limit (or the time) yt-dlp and what it started are stopped and awaited
+        // before their files are removed (`--max-filesize` trusts the size a site announces,
+        // which may be missing).
+        let stop = Box::pin(grown_beyond(stem.to_path_buf(), max_bytes));
+        let out = match self
+            .runner
+            .run_stoppable(&self.path, &args, timeout, stop)
+            .await
+        {
+            Ok(Some(out)) => Ok(out),
+            Ok(None) => {
+                remove_leftovers(stem).await;
+                return Err(ResolveError::new(format!(
+                    "File is larger than max-filesize ({max_size}). Aborting."
+                )));
+            }
+            Err(e) => {
+                remove_leftovers(stem).await;
+                Err(e)
             }
         }
         .map_err(process_error)?;
@@ -526,7 +589,17 @@ impl YtDlpResolver {
         match film {
             Some(film) if out.code == Some(0) => {
                 leftovers.keep = Some(film.clone());
-                Ok(film)
+                let sources = std::fs::read_to_string(&sources_path)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                Ok(Downloaded {
+                    file: film,
+                    sources,
+                })
             }
             _ => Err(download_failure(&out)),
         }
@@ -589,10 +662,16 @@ impl MediaResolver for YtDlpResolver {
         Some(self.runtime().is_some())
     }
 
-    async fn download(&self, url: &str, stem: &Path) -> Option<Result<PathBuf, ResolveError>> {
+    async fn download(&self, url: &str, stem: &Path) -> Option<Result<Downloaded, ResolveError>> {
         Some(
-            self.download_to(url, stem, MAX_DOWNLOAD_SIZE, DOWNLOAD_TIMEOUT, None)
-                .await,
+            self.download_to(
+                url,
+                stem,
+                MAX_DOWNLOAD_SIZE,
+                DOWNLOAD_TIMEOUT,
+                MAX_DOWNLOAD_BYTES,
+            )
+            .await,
         )
     }
 
@@ -607,9 +686,10 @@ impl MediaResolver for YtDlpResolver {
                 stem,
                 PREVIEW_MAX_DOWNLOAD_SIZE,
                 PREVIEW_DOWNLOAD_TIMEOUT,
-                Some(PREVIEW_MAX_DOWNLOAD_BYTES),
+                PREVIEW_MAX_DOWNLOAD_BYTES,
             )
-            .await,
+            .await
+            .map(|d| d.file),
         )
     }
 
@@ -687,7 +767,7 @@ mod size_limit_tests {
                 &stem,
                 "2G",
                 Duration::from_secs(60),
-                Some(10_000),
+                10_000,
             )
             .await;
         assert!(result.is_err());
@@ -895,6 +975,14 @@ mod tests {
         })
     }
 
+    /// The cookies file of [`resolver`] as yt-dlp gets it (made absolute).
+    fn cookies() -> String {
+        std::path::absolute("c.txt")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn resolver(reply: Result<ProcessOutput, ProcessError>) -> (YtDlpResolver, Calls) {
         let calls = Calls::default();
         let runner = FakeRunner {
@@ -946,7 +1034,10 @@ mod tests {
         let (cmd, args, timeout) = &calls[0];
         assert_eq!(cmd, Path::new("yt-dlp"));
         assert_eq!(*timeout, Duration::from_secs(60));
+        let cookies = cookies();
         let expected: Vec<&str> = vec![
+            "--ignore-config",
+            "--no-plugin-dirs",
             "--no-progress",
             "--no-warnings",
             "--socket-timeout",
@@ -954,7 +1045,7 @@ mod tests {
             "--js-runtimes",
             "node:/node",
             "--cookies",
-            "c.txt",
+            &cookies,
             "-j",
             "--no-playlist",
             "-f",
@@ -966,6 +1057,59 @@ mod tests {
             args.iter().map(String::as_str).collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[tokio::test]
+    async fn every_run_ignores_configuration_files_and_plugins_first() {
+        let (r, calls) = resolver(ok(fixture("ytdlp-meta-video.json").to_string()));
+        r.fetch_meta("https://youtu.be/x").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let _ = r
+            .download("https://youtu.be/x", &dir.path().join("1-1"))
+            .await;
+        let _ = r
+            .subtitles("https://youtu.be/x", "en", &dir.path().join("1"))
+            .await;
+        for (_, args, _) in calls.lock().unwrap().iter() {
+            assert_eq!(
+                &args[..2],
+                ["--ignore-config", "--no-plugin-dirs"],
+                "{args:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_viewers_resolver_never_sends_the_owners_cookies_and_can_use_a_proxy() {
+        let (r, calls) = resolver(ok(fixture("ytdlp-resolve-split.json").to_string()));
+        let r = r
+            .for_viewers()
+            .with_proxy(Some("http://127.0.0.1:9/".into()));
+        r.resolve("https://youtu.be/x").await.unwrap();
+        let args = calls.lock().unwrap()[0].1.clone();
+        assert!(!args.contains(&"--cookies".to_string()), "{args:?}");
+        let at = args.iter().position(|a| a == "--proxy").unwrap();
+        assert_eq!(args[at + 1], "http://127.0.0.1:9/");
+        assert!(at < args.iter().position(|a| a == "--").unwrap());
+    }
+
+    #[tokio::test]
+    async fn viewers_links_get_no_owner_cookies_and_every_run_reads_no_config() {
+        let calls = Calls::default();
+        let runner = FakeRunner {
+            calls: calls.clone(),
+            reply: ok(fixture("ytdlp-meta-video.json").to_string()),
+        };
+        let r = YtDlpResolver::new(PathBuf::from("yt-dlp"), None, Some(PathBuf::from("c.txt")))
+            .for_viewers()
+            .with_proxy(Some("http://127.0.0.1:9/".into()))
+            .with_runner(Box::new(runner));
+        r.fetch_meta("https://youtu.be/x").await.unwrap();
+        let args = calls.lock().unwrap()[0].1.clone();
+        assert_eq!(&args[..2], ["--ignore-config", "--no-plugin-dirs"]);
+        assert!(!args.contains(&"--cookies".to_string()), "{args:?}");
+        let at = args.iter().position(|a| a == "--proxy").unwrap();
+        assert_eq!(args[at + 1], "http://127.0.0.1:9/");
     }
 
     #[tokio::test]
@@ -984,6 +1128,8 @@ mod tests {
         assert_eq!(
             args,
             vec![
+                "--ignore-config",
+                "--no-plugin-dirs",
                 "--no-progress",
                 "--no-warnings",
                 "--socket-timeout",
@@ -1214,7 +1360,8 @@ mod tests {
             .await
             .expect("yt-dlp downloads")
             .unwrap();
-        assert_eq!(film, dir.path().join("7-1.mp4"));
+        assert_eq!(film.file, dir.path().join("7-1.mp4"));
+        assert!(film.sources.is_empty(), "the fake wrote none");
         let mut left: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1233,7 +1380,12 @@ mod tests {
         assert_eq!(after("--match-filter"), "!is_live");
         assert_eq!(after("-f"), FORMAT_SELECTOR);
         assert_eq!(after("--js-runtimes"), "node:/node");
-        assert_eq!(after("--cookies"), "c.txt");
+        assert_eq!(after("--cookies"), cookies());
+        assert_eq!(after("--print-to-file"), "before_dl:%(urls)s");
+        assert_eq!(
+            args[args.iter().position(|a| a == "--print-to-file").unwrap() + 2],
+            sources_file(&stem).to_string_lossy()
+        );
         assert_eq!(
             after("-o"),
             output_template(&stem).to_string_lossy().into_owned()
@@ -1281,6 +1433,7 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert!(!calls[0].1.iter().any(|a| a == "--cookies"));
         let i = calls[1].1.iter().position(|a| a == "--cookies").unwrap();
-        assert_eq!(calls[1].1[i + 1], "nowe.txt");
+        assert!(calls[1].1[i + 1].ends_with("nowe.txt"));
+        assert!(Path::new(&calls[1].1[i + 1]).is_absolute());
     }
 }
