@@ -322,6 +322,12 @@ impl Msg {
         }
     }
 
+    /// An `errors.` message of this program with no fields at all: nothing from outside (a
+    /// tool's words, a path, an address) can be in it.
+    pub fn is_bare_code(&self) -> bool {
+        self.code().is_some() && self.args.is_empty()
+    }
+
     /// The error code of an `errors.` message.
     pub fn code(&self) -> Option<&str> {
         match &self.body {

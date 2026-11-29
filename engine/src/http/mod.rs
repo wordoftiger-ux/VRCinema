@@ -97,12 +97,21 @@ impl crate::addons::AddonHttp for NoAddonNetwork {
 /// Catalog searches and detail lookups a viewer's address may make per minute.
 const CATALOG_LIMIT: u32 = 30;
 
+/// Extractor runs (yt-dlp, ffprobe, addon lookups) viewers' requests start at once, all
+/// viewers together.
+pub(crate) const VIEWER_FETCHES: usize = 4;
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<HttpConfig>,
     pub channel_id: i64,
     pub db: Arc<Mutex<Connection>>,
     pub resolver: Arc<dyn MediaResolver>,
+    /// The resolver of viewers' links (no owner cookies; see `server::build_resolver`).
+    pub(crate) viewer_resolver: Arc<dyn MediaResolver>,
+    /// Bounds the extractor runs (yt-dlp, ffprobe, addon lookups) viewers start at once: a
+    /// full set answers `server_busy` instead of queueing without bound.
+    pub(crate) viewer_fetches: Arc<tokio::sync::Semaphore>,
     /// Looks up the host of a viewer's link (the home-network protection).
     pub host_resolver: Arc<dyn HostResolver>,
     pub engine: EngineHandle,
@@ -204,6 +213,8 @@ impl AppState {
             AdminAuth::PlainPassword(config.admin_password.clone())
         };
         Ok(Self {
+            viewer_resolver: Arc::clone(&resolver),
+            viewer_fetches: Arc::new(tokio::sync::Semaphore::new(VIEWER_FETCHES)),
             admin_auth: Arc::new(RwLock::new(admin_auth)),
             desktop_key: Arc::new(DesktopKey::generate().0),
             desktop: None,
@@ -261,6 +272,43 @@ impl AppState {
                 crate::nick_pin::ARGON2_PARALLEL,
             )),
             log: Arc::new(|_| {}),
+        })
+    }
+
+    /// Viewers' links go through `resolver` (no owner cookies).
+    pub fn with_viewer_resolver(mut self, resolver: Arc<dyn MediaResolver>) -> Self {
+        self.viewer_resolver = resolver;
+        self
+    }
+
+    /// A place for one extractor run a viewer started; `None`: [`VIEWER_FETCHES`] run already.
+    pub(crate) fn viewer_fetch_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.viewer_fetches).try_acquire_owned().ok()
+    }
+
+    /// Reads a viewer's link (`max_entries`: a list's cap, `None`: a single request) in one
+    /// of the [`VIEWER_FETCHES`] places. A failure is told to the viewer as
+    /// [`viewer_fetch_error`] and written in full to the owner's log.
+    pub(crate) async fn fetch_viewer_meta(
+        &self,
+        url: &str,
+        max_entries: Option<usize>,
+        ip: &str,
+    ) -> Result<crate::resolver::MediaMeta, Msg> {
+        let Some(_slot) = self.viewer_fetch_slot() else {
+            return Err(Msg::error("server_busy"));
+        };
+        let fetched = match max_entries {
+            Some(max) => self.viewer_resolver.fetch_meta_capped(url, max).await,
+            None => self.viewer_resolver.fetch_meta(url).await,
+        };
+        fetched.map_err(|e| {
+            (self.log)(
+                Msg::new("log.viewer_link_failed")
+                    .arg("viewer", self.viewer_tag(ip))
+                    .arg_msg("reason", e.0.clone()),
+            );
+            Msg::error("fetch_failed").arg_msg("reason", viewer_fetch_error(&e.0))
         })
     }
 
@@ -1188,6 +1236,18 @@ fn requester_badge(added_by: crate::db::AddedBy, key_hash: Option<&str>) -> Valu
         let b = crate::nicks::badge(hash);
         json!({ "hue": b.hue, "shape": b.shape })
     })
+}
+
+/// What an anonymous viewer is told about a link that could not be read: an error of this
+/// program without fields (site not supported, no stream) as it is; anything with outside
+/// text in it (yt-dlp's words, a local path, a network error naming an address or a port)
+/// as one general message, so the answers map nothing of the owner's network.
+pub(crate) fn viewer_fetch_error(reason: &Msg) -> Msg {
+    if reason.is_bare_code() {
+        reason.clone()
+    } else {
+        Msg::error("viewer_link_unreadable")
+    }
 }
 
 /// A stored failure reason for a remote panel. Deny by default for torrents: any reason with a

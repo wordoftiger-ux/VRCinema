@@ -338,6 +338,16 @@ fn viewer_link(raw: Option<&str>) -> Result<Url, ApiError> {
     }
 }
 
+/// A failed read of a viewer's link as an answer: every extractor place taken is `503`.
+fn viewer_fetch_api_error(msg: Msg) -> ApiError {
+    let status = if msg.code() == Some("server_busy") {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    ApiError::from_msg(status, msg)
+}
+
 fn link_error(e: LinkError, settings: &crate::db::ChannelSettings) -> ApiError {
     let bad_request = |code| ApiError::coded(StatusCode::BAD_REQUEST, code, &[]);
     match e {
@@ -400,7 +410,12 @@ async fn post_title_request(state: AppState, ctx: Ctx, body: Value) -> ApiResult
     }
     let (type_, id) = routes_addons::title_ref(body.get("title").unwrap_or(&Value::Null))?;
     let viewer = admit_viewer_request(&state, &settings, &body, &ctx.ip)?;
-    let (stored, poster) = routes_addons::stored_title(&state, type_, id).await?;
+    let (stored, poster) = {
+        let Some(_slot) = state.viewer_fetch_slot() else {
+            return Err(viewer_fetch_api_error(Msg::error("server_busy")));
+        };
+        routes_addons::stored_title(&state, type_, id).await?
+    };
     claim_viewer(&state, &viewer)?;
     let ip = ctx.ip;
     let item = state.with_db(|c| {
@@ -451,10 +466,9 @@ async fn post_request(
         .await
         .map_err(|e| link_error(e, &settings))?;
     let meta = state
-        .resolver
-        .fetch_meta(url.as_str())
+        .fetch_viewer_meta(url.as_str(), None, &ip)
         .await
-        .map_err(|e| ApiError::bad_request("fetch_failed").with_msg_arg("reason", e.0))?;
+        .map_err(viewer_fetch_api_error)?;
     if let Some(reason) = validate_meta(&meta, &settings, false) {
         return Err(ApiError::from_msg(StatusCode::BAD_REQUEST, reason));
     }

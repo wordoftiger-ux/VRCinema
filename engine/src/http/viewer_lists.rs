@@ -217,15 +217,16 @@ async fn post_list(
         .map(|(line, url)| {
             let state = state.clone();
             let settings = settings.clone();
+            let ip = ip.clone();
             async move {
                 let meta =
                     match check_host_resolves_public(&url, state.host_resolver.as_ref()).await {
                         Err(e) => Err(link_msg(e, &settings)),
-                        Ok(()) => state
-                            .resolver
-                            .fetch_meta_capped(url.as_str(), list_max)
-                            .await
-                            .map_err(|e| Msg::error("fetch_failed").arg_msg("reason", e.0)),
+                        Ok(()) => {
+                            state
+                                .fetch_viewer_meta(url.as_str(), Some(list_max), &ip)
+                                .await
+                        }
                     };
                 (line, url, meta)
             }

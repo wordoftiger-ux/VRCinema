@@ -4974,3 +4974,22 @@ async fn tracks_route_stores_the_choice_and_restarts_the_film_on_air() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
+
+#[test]
+fn viewers_get_only_bare_codes_or_one_general_reason() {
+    use crate::i18n::Msg;
+    let bare = Msg::error("site_not_supported");
+    assert_eq!(super::viewer_fetch_error(&bare), bare);
+    for outside in [
+        Msg::error("source_message").arg("detail", "[WinError 10061] connection refused"),
+        Msg::error("process_timeout")
+            .arg("seconds", 60)
+            .arg("command", r"C:\Users\x\yt-dlp.exe"),
+        Msg::text(r"C:\Users\x\cookies.txt: not found"),
+    ] {
+        assert_eq!(
+            super::viewer_fetch_error(&outside),
+            Msg::error("viewer_link_unreadable")
+        );
+    }
+}
