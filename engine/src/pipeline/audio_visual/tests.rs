@@ -228,6 +228,7 @@ fn the_cover_is_read_from_its_stream_or_the_thumbnail() {
     let input = StreamInput {
         url: "https://cdn.example/a.mp3".into(),
         headers: vec![("Referer".into(), "https://x".into())],
+        proxy: None,
     };
     let embedded = strs(cover_args(&CoverSource::Embedded {
         input: input.clone(),
@@ -386,6 +387,7 @@ async fn every_look_airs_as_one_second_segments_with_key_frames_and_uniform_soun
     let input = StreamInput {
         url: song.to_string_lossy().into_owned(),
         headers: vec![],
+        proxy: None,
     };
     let info = probe_video(&ffprobe, std::slice::from_ref(&input))
         .await
@@ -516,6 +518,7 @@ async fn a_cover_that_cannot_be_read_falls_back_to_the_waveform() {
         cover: Some(CoverSource::Thumbnail(StreamInput {
             url: dir.path().join("nie-ma.jpg").to_string_lossy().into_owned(),
             headers: vec![],
+            proxy: None,
         })),
         lang: Lang::En,
         next_title: None,
@@ -598,6 +601,7 @@ async fn the_cover_picture_moves_with_the_music() {
         cover: Some(CoverSource::Thumbnail(StreamInput {
             url: dir.path().join("art.png").to_string_lossy().into_owned(),
             headers: vec![],
+            proxy: None,
         })),
         lang: Lang::En,
         next_title: Some("The next one"),

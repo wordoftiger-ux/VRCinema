@@ -547,6 +547,7 @@
   "log.request_list_received": "Wunschliste von Zuschauer {viewer}: {added} hinzugefügt, {skipped} übersprungen ({status})",
   "log.request_received": "Wunsch von Zuschauer {viewer}: „{title}“ ({status})",
   "log.viewer_link_failed": "Ein Link von Zuschauer {viewer} konnte nicht gelesen werden: {reason}",
+  "log.egress_refused": "Medien aus dem Link eines Zuschauers wollten {host} (Port {port}) erreichen; abgelehnt: {reason}",
   "log.upload_received": "Datei von Zuschauer {viewer}: „{title}“ ({mb} MB, {status})",
   "log.uploads_unavailable": "Der Ordner für Dateien der Zuschauer kann nicht verwendet werden: {error}",
   "log.restart_failed_reverting": "Der Server ist mit den neuen Einstellungen nicht gestartet: {error}. Die vorherigen werden wiederhergestellt.",

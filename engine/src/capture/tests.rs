@@ -517,10 +517,12 @@ async fn a_capture_is_fitted_into_its_box_with_a_key_frame_every_segment() {
             StreamInput {
                 url: "testsrc2=size=1001x557:rate=25:duration=3".into(),
                 headers: vec![],
+                proxy: None,
             },
             StreamInput {
                 url: "sine=frequency=440:sample_rate=44100:duration=3".into(),
                 headers: vec![],
+                proxy: None,
             },
         ],
         input_args: vec![strings(&["-f", "lavfi"]), strings(&["-f", "lavfi"])],

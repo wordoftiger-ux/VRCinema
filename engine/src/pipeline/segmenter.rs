@@ -508,6 +508,7 @@ mod tests {
         StreamInput {
             url: url.into(),
             headers: vec![],
+            proxy: None,
         }
     }
 

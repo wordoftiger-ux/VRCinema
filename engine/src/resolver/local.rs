@@ -74,6 +74,7 @@ impl MediaResolver for LocalResolver {
             inputs: vec![StreamInput {
                 url: full.to_string_lossy().into_owned(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             duration_s: None,
             is_live: false,
@@ -144,6 +145,7 @@ mod tests {
                     .to_string_lossy()
                     .into_owned(),
                 headers: vec![],
+                proxy: None,
             }]
         );
         assert_eq!(s.title, "Odcinek 1");

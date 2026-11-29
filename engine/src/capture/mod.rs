@@ -297,6 +297,7 @@ fn input(url: String) -> StreamInput {
     StreamInput {
         url,
         headers: Vec::new(),
+        proxy: None,
     }
 }
 

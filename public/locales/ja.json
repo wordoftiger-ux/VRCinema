@@ -544,6 +544,7 @@
   "log.request_list_received": "視聴者{viewer}からのリストのリクエスト：追加{added}件、スキップ{skipped}件（{status}）",
   "log.request_received": "視聴者{viewer}からのリクエスト：「{title}」（{status}）",
   "log.viewer_link_failed": "視聴者 {viewer} のリンクを読み取れませんでした: {reason}",
+  "log.egress_refused": "視聴者のリンクのメディアが {host}（ポート {port}）に接続しようとしました。拒否: {reason}",
   "log.upload_received": "視聴者{viewer}からのファイル：「{title}」（{mb} MB、{status}）",
   "log.uploads_unavailable": "視聴者のファイル用フォルダーを使用できません：{error}",
   "log.restart_failed_reverting": "新しい設定でサーバーが起動しませんでした：{error}。以前の設定に戻します。",

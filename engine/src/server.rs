@@ -21,7 +21,7 @@ use crate::pipeline::broadcaster::{Broadcaster, BroadcasterOptions, LogFn};
 use crate::pipeline::channel::{Channel, ChannelOptions, PauseReason};
 use crate::pipeline::clip_factory::{ClipFactoryDeps, SharedLogFn, create_clip_factory};
 use crate::pipeline::monitor::{MonitorOptions, MonitorWatch};
-use crate::pipeline::probe::probe_duration;
+use crate::pipeline::probe::{probe_duration, probe_duration_via};
 use crate::pipeline::slates::{
     RETAIN_S, SlateOptions, SlateSwapper, generate_slates, request_url, system_fonts_dir,
 };
@@ -192,8 +192,12 @@ pub(crate) struct Resolvers {
     pub owner: Arc<dyn MediaResolver>,
     /// Viewers' links: yt-dlp without the owner's cookies, no disk files or magnets.
     pub viewer: Arc<dyn MediaResolver>,
+    /// The egress guard every fetch of a viewer's link goes through (see [`crate::egress`]);
+    /// `None` with the fake resolver.
+    pub viewer_proxy: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_resolver(
     config: &AppConfig,
     root: &Path,
@@ -202,6 +206,7 @@ fn build_resolver(
     live: &LiveSettings,
     log: &SharedLogFn,
     torrents: &Arc<crate::torrent::hub::TorrentHub>,
+    viewer_proxy: Option<&str>,
 ) -> anyhow::Result<Resolvers> {
     if let Some(path) = fake {
         log(Msg::new("log.fake_resolver").arg("path", path.display()));
@@ -209,17 +214,21 @@ fn build_resolver(
         return Ok(Resolvers {
             owner: Arc::clone(&fake),
             viewer: fake,
+            viewer_proxy: None,
         });
     }
     let ffprobe = config.ffprobe_path.clone();
-    let pixeldrain = || -> anyhow::Result<PixeldrainResolver> {
+    // `proxy`: the egress guard (the API requests and the length probe of a viewer's link).
+    let pixeldrain = |proxy: Option<&str>| -> anyhow::Result<PixeldrainResolver> {
         let ffprobe = ffprobe.clone();
+        let probe_proxy = proxy.map(str::to_string);
         let probe: DurationProbe = Box::new(move |url, headers| {
             let ffprobe = ffprobe.clone();
-            Box::pin(async move { probe_duration(&ffprobe, &url, &headers).await })
+            let proxy = probe_proxy.clone();
+            Box::pin(async move { probe_duration_via(&ffprobe, &url, &headers, proxy).await })
         });
         Ok(PixeldrainResolver::new(
-            Box::new(ReqwestHttp::new()?),
+            Box::new(ReqwestHttp::with_proxy(proxy)?),
             probe,
             config.pixeldrain_api_key.clone(),
         )
@@ -257,21 +266,26 @@ fn build_resolver(
             file_probe(ffprobe.clone()),
         )) as Box<dyn MediaResolver>
     });
-    let owner = CompositeResolver::new(Box::new(pixeldrain()?), Box::new(ytdlp()), local)
+    let owner = CompositeResolver::new(Box::new(pixeldrain(None)?), Box::new(ytdlp()), local)
         .with_upload(uploads())
         .with_torrent(Box::new(crate::resolver::torrent::TorrentResolver::new(
             Arc::clone(torrents),
         )))
         .with_file(Box::new(FileResolver::new(file_probe(ffprobe.clone()))));
     let viewer = CompositeResolver::new(
-        Box::new(pixeldrain()?),
-        Box::new(ytdlp().for_viewers()),
+        Box::new(pixeldrain(viewer_proxy)?),
+        Box::new(
+            ytdlp()
+                .for_viewers()
+                .with_proxy(viewer_proxy.map(str::to_string)),
+        ),
         None,
     )
     .with_upload(uploads());
     Ok(Resolvers {
         owner: Arc::new(owner),
         viewer: Arc::new(viewer),
+        viewer_proxy: viewer_proxy.map(str::to_string),
     })
 }
 
@@ -400,6 +414,7 @@ async fn start_channel_loop(
         let db = Arc::clone(db);
         let resolver = Arc::clone(&resolvers.owner);
         let viewer_resolver = Arc::clone(&resolvers.viewer);
+        let viewer_proxy = resolvers.viewer_proxy.clone();
         let config = config.clone();
         let shared_log = Arc::clone(shared_log);
         let encoder = live.encoder.clone();
@@ -432,6 +447,7 @@ async fn start_channel_loop(
                 // hands out local files as media.
                 check_viewer_media: !fake_resolver,
                 viewer_resolver: Some(Arc::clone(&viewer_resolver)),
+                viewer_proxy: viewer_proxy.clone(),
             })
             .with_downloads(downloads.clone())
             .with_capture(Arc::clone(&capture))
@@ -548,6 +564,12 @@ pub async fn run(
     {
         torrents.set_settings(&s.torrent);
     }
+    // The egress guard of viewers' links: lives as long as the server.
+    let egress = crate::egress::EgressProxy::start(
+        Arc::new(crate::rules::SystemHostResolver),
+        Some(Arc::clone(&shared_log)),
+    )
+    .await?;
     let resolvers = build_resolver(
         &config,
         &root,
@@ -556,6 +578,7 @@ pub async fn run(
         &live,
         &shared_log,
         &torrents,
+        Some(&egress.url()),
     )?;
     let resolver = Arc::clone(&resolvers.owner);
 

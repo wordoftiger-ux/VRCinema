@@ -83,6 +83,7 @@ impl MediaResolver for FileResolver {
             inputs: vec![StreamInput {
                 url: full.to_string_lossy().into_owned(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             duration_s: None,
             is_live: false,
@@ -166,6 +167,7 @@ mod tests {
             vec![StreamInput {
                 url: path.to_string_lossy().into_owned(),
                 headers: vec![],
+                proxy: None,
             }]
         );
     }

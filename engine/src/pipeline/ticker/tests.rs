@@ -554,6 +554,7 @@ mod drawn {
             inputs: vec![StreamInput {
                 url: format!("color=c=gray:s=1920x1080:r=30:d={seconds}{pace}"),
                 headers: vec![],
+                proxy: None,
             }],
             input_format: Some("lavfi".into()),
             mode: VideoMode::Transcode,

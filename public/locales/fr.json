@@ -550,6 +550,7 @@
   "log.request_list_received": "Liste de demandes du spectateur {viewer} : {added} ajoutées, {skipped} ignorées ({status})",
   "log.request_received": "Demande du spectateur {viewer} : \"{title}\" ({status})",
   "log.viewer_link_failed": "Impossible de lire un lien du spectateur {viewer} : {reason}",
+  "log.egress_refused": "Le média du lien d'un spectateur a tenté de joindre {host} (port {port}) ; refusé : {reason}",
   "log.upload_received": "Fichier du spectateur {viewer} : \"{title}\" ({mb} Mo, {status})",
   "log.uploads_unavailable": "Le dossier des fichiers des spectateurs est inutilisable : {error}",
   "log.restart_failed_reverting": "Le serveur n’a pas démarré avec les nouveaux paramètres : {error}. Rétablissement des précédents.",

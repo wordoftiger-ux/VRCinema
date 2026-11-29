@@ -38,6 +38,7 @@ impl MediaResolver for PathResolver {
             inputs: vec![StreamInput {
                 url: url.to_string(),
                 headers: vec![],
+                proxy: None,
             }],
             title: url.to_string(),
             duration_s: Some(6.0),
@@ -185,6 +186,7 @@ async fn two_clips_and_slates_form_one_stream_without_dts_going_backwards() {
         host_resolver: std::sync::Arc::new(vrcinema::rules::SystemHostResolver),
         check_viewer_media: true,
         viewer_resolver: None,
+        viewer_proxy: None,
     });
     let mut channel = Channel::new(four_second_lag(ChannelOptions::new(
         MAIN_CHANNEL_ID,
@@ -418,6 +420,7 @@ async fn pause_and_resume_continue_the_same_film_without_dts_going_backwards() {
         host_resolver: std::sync::Arc::new(vrcinema::rules::SystemHostResolver),
         check_viewer_media: true,
         viewer_resolver: None,
+        viewer_proxy: None,
     });
     let mut channel = Channel::new(four_second_lag(ChannelOptions::new(
         MAIN_CHANNEL_ID,
@@ -748,6 +751,7 @@ async fn seek_lands_on_its_target(force_transcode: bool) {
         host_resolver: std::sync::Arc::new(vrcinema::rules::SystemHostResolver),
         check_viewer_media: true,
         viewer_resolver: None,
+        viewer_proxy: None,
     });
     let mut channel = Channel::new(four_second_lag(ChannelOptions::new(
         MAIN_CHANNEL_ID,
@@ -1048,6 +1052,7 @@ async fn a_new_ticker_look_starts_the_film_again_once_from_where_it_is() {
         host_resolver: std::sync::Arc::new(vrcinema::rules::SystemHostResolver),
         check_viewer_media: true,
         viewer_resolver: None,
+        viewer_proxy: None,
     });
     let mut options =
         ChannelOptions::new(MAIN_CHANNEL_ID, Arc::clone(&db), Arc::new(factory), slates);
@@ -1241,6 +1246,7 @@ async fn a_gpu_encoder_cuts_the_converted_film_into_four_second_segments() {
             inputs: vec![StreamInput {
                 url: film.to_string_lossy().into_owned(),
                 headers: vec![],
+                proxy: None,
             }],
             input_format: None,
             mode: vrcinema::pipeline::probe::VideoMode::Transcode,

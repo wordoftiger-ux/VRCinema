@@ -894,6 +894,7 @@ mod tests {
                     inputs: vec![StreamInput {
                         url: self.0.to_string_lossy().into_owned(),
                         headers: vec![],
+                        proxy: None,
                     }],
                     title: "film".into(),
                     duration_s: Some(40.0),
@@ -937,6 +938,7 @@ mod tests {
             host_resolver: Arc::new(crate::rules::TableHostResolver::new(&[])),
             check_viewer_media: true,
             viewer_resolver: None,
+            viewer_proxy: None,
         });
         let slate = |name: &str| SegmentInfo {
             path: tmp.path().join(name),

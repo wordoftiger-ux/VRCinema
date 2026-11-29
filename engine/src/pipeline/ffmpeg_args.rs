@@ -263,6 +263,10 @@ fn push_all(args: &mut Vec<OsString>, items: &[&str]) {
 /// HLS/DASH demuxers, which need no protocol of their own).
 pub const NETWORK_PROTOCOLS: &str = "http,https,tcp,tls,crypto";
 
+/// [`NETWORK_PROTOCOLS`] of an input fetched through the egress guard: `https` then runs over
+/// a `CONNECT` tunnel (ffmpeg's `httpproxy` protocol).
+pub const PROXIED_PROTOCOLS: &str = "http,https,tcp,tls,crypto,httpproxy";
+
 /// The protocols of a disk file (a library or a viewer's file, a download): the file alone.
 pub const FILE_PROTOCOLS: &str = "file";
 
@@ -289,7 +293,10 @@ fn safe_header(name: &str, value: &str) -> bool {
 pub fn input_options(input: &StreamInput) -> Vec<OsString> {
     let mut args = Vec::new();
     let network = is_network(&input.url);
-    let protocols = if network {
+    let proxy = input.proxy.as_deref().filter(|p| network && !p.is_empty());
+    let protocols = if proxy.is_some() {
+        PROXIED_PROTOCOLS
+    } else if network {
         NETWORK_PROTOCOLS
     } else if input.url.starts_with("pipe:") {
         "pipe"
@@ -297,6 +304,10 @@ pub fn input_options(input: &StreamInput) -> Vec<OsString> {
         FILE_PROTOCOLS
     };
     push_all(&mut args, &["-protocol_whitelist", protocols]);
+    if let Some(proxy) = proxy {
+        // Every connection (redirects, playlist segments included) goes through the guard.
+        push_all(&mut args, &["-http_proxy", proxy]);
+    }
     if !network && let Some(demuxer) = crate::uploads::stored_demuxer(Path::new(&input.url)) {
         push_all(&mut args, &["-f", demuxer]);
     }
@@ -879,6 +890,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            proxy: None,
         }
     }
 
@@ -1583,6 +1595,27 @@ mod tests {
     }
 
     #[test]
+    fn an_input_of_a_viewers_link_is_fetched_through_the_egress_guard() {
+        let mut viewer = input("https://cdn.example/v.m3u8", &[]);
+        viewer.proxy = Some("http://vrcinema:s@127.0.0.1:9".into());
+        let opts = strs(&input_options(&viewer));
+        assert_eq!(
+            after(&opts, "-http_proxy").as_deref(),
+            Some("http://vrcinema:s@127.0.0.1:9")
+        );
+        assert_eq!(
+            after(&opts, "-protocol_whitelist").as_deref(),
+            Some(PROXIED_PROTOCOLS)
+        );
+        // A file (an upload) never needs it; the owner's input has none.
+        let mut file = input("/tmp/a.mp4", &[]);
+        file.proxy = viewer.proxy.clone();
+        assert!(!strs(&input_options(&file)).contains(&"-http_proxy".to_string()));
+        let owner = strs(&input_options(&input("https://cdn.example/v.m3u8", &[])));
+        assert!(!owner.contains(&"-http_proxy".to_string()));
+    }
+
+    #[test]
     fn each_kind_of_input_may_use_only_its_own_protocols() {
         let net = strs(&input_options(&input("https://cdn.example/v.m3u8", &[])));
         assert_eq!(
@@ -1751,6 +1784,7 @@ mod hdr_tests {
             inputs: vec![StreamInput {
                 url: "film.mkv".into(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             input_format: None,
             mode: VideoMode::Transcode,
@@ -1960,6 +1994,7 @@ mod track_tests {
             inputs: vec![StreamInput {
                 url: "film.mkv".into(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             input_format: None,
             mode: VideoMode::Transcode,
@@ -2012,6 +2047,7 @@ mod track_tests {
         two.inputs.push(StreamInput {
             url: "audio.m4a".into(),
             headers: Vec::new(),
+            proxy: None,
         });
         assert_eq!(maps(&build(&two, &x, HdrPath::Cpu)), ["0:v:0", "1:a:0"]);
     }
@@ -2038,6 +2074,7 @@ mod track_tests {
             &StreamInput {
                 url: "http://127.0.0.1:1/internal/torrent/x".into(),
                 headers: Vec::new(),
+                proxy: None,
             },
             2,
             Path::new("/c/_subs/7-s2.ass"),

@@ -302,6 +302,7 @@ async fn a_real_mp3_with_cover_art_is_queued_as_audio_with_its_own_limit() {
     let input = crate::resolver::StreamInput {
         url: path.to_string_lossy().into_owned(),
         headers: Vec::new(),
+        proxy: None,
     };
     let played = crate::pipeline::probe::probe_video(&bin("ffprobe").unwrap(), &[input])
         .await

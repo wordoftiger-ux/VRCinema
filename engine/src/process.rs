@@ -126,9 +126,22 @@ fn absolute_program(cmd: &Path) -> PathBuf {
 /// program-wide job object so it cannot outlive this process even if we are killed abruptly.
 /// On other platforms this is equivalent to `cmd.spawn()` (`kill_on_drop` only).
 pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    guard_proxy_env(cmd);
     let child = cmd.spawn()?;
     assign_to_job(&child);
     Ok(child)
+}
+
+/// A child fetching through the egress guard (`-http_proxy`, `--proxy`) gets no `no_proxy`
+/// from the owner's environment: ffmpeg would connect directly to the hosts it names.
+fn guard_proxy_env(cmd: &mut Command) {
+    let proxied = cmd
+        .as_std()
+        .get_args()
+        .any(|a| a == "-http_proxy" || a == "--proxy");
+    if proxied {
+        cmd.env_remove("no_proxy").env_remove("NO_PROXY");
+    }
 }
 
 /// Puts this process itself into the program-wide job object (Windows), so every process it
@@ -570,6 +583,26 @@ fn kill_group(pgid: u32) {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn a_child_using_the_egress_guard_ignores_no_proxy() {
+        let removed = |args: &[&str]| {
+            let mut cmd = command(Path::new("ffmpeg"));
+            cmd.args(args);
+            guard_proxy_env(&mut cmd);
+            cmd.as_std()
+                .get_envs()
+                .any(|(k, v)| k == "no_proxy" && v.is_none())
+        };
+        assert!(removed(&[
+            "-http_proxy",
+            "http://u:p@127.0.0.1:1",
+            "-i",
+            "x"
+        ]));
+        assert!(removed(&["--proxy", "http://u:p@127.0.0.1:1"]));
+        assert!(!removed(&["-i", "x"]));
+    }
 
     #[cfg(windows)]
     fn shell(script: &str) -> (std::path::PathBuf, Vec<OsString>) {

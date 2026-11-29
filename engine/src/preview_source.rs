@@ -471,6 +471,7 @@ mod tests {
                 inputs: vec![StreamInput {
                     url: media,
                     headers: vec![],
+                    proxy: None,
                 }],
                 title: String::new(),
                 duration_s: None,

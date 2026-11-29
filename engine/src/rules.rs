@@ -158,7 +158,7 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 }
 
 /// Names that mean the owner's network or machine, without asking the DNS.
-fn is_local_name(host: &str) -> bool {
+pub(crate) fn is_local_name(host: &str) -> bool {
     let host = host.to_lowercase();
     let host = host.trim_end_matches('.');
     // A name without a dot (`nas`, `printer`) is one of the owner's network.

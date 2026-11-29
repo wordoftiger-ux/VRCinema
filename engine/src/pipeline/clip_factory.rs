@@ -95,6 +95,9 @@ pub struct ClipFactoryDeps {
     /// The resolver of viewers' links (no owner cookies; the egress filter); `None`: the same
     /// as `resolver`.
     pub viewer_resolver: Option<Arc<dyn MediaResolver>>,
+    /// The egress guard ([`crate::egress::EgressProxy::url`]) ffmpeg/ffprobe fetch the media
+    /// of a viewer's link through; `None`: direct.
+    pub viewer_proxy: Option<String>,
 }
 
 impl ClipFactoryDeps {
@@ -936,6 +939,9 @@ async fn checked_inputs(
             .map_err(|e| Msg::error(e.code()))?;
         for (input, url) in stream.inputs.iter_mut().zip(checked) {
             input.url = url;
+            // What the address leads to (redirects, playlist segments) is checked per
+            // connection by the egress guard.
+            input.proxy.clone_from(&d.viewer_proxy);
         }
     }
     Ok(stream)
@@ -1155,6 +1161,7 @@ async fn probe_download(
         inputs: vec![StreamInput {
             url: film.path().to_string_lossy().into_owned(),
             headers: Vec::new(),
+            proxy: None,
         }],
         title: String::new(),
         duration_s,
@@ -1583,6 +1590,11 @@ async fn prepare_audio_visual(d: &ClipFactoryDeps, a: &AudioStart<'_>) -> Prepar
                 CoverSource::Thumbnail(StreamInput {
                     url,
                     headers: Vec::new(),
+                    proxy: if a.viewer {
+                        d.viewer_proxy.clone()
+                    } else {
+                        None
+                    },
                 })
             })
         }
@@ -2052,6 +2064,7 @@ async fn start_countdown(
             inputs: vec![StreamInput {
                 url: countdown_graph_on(backdrop, font_name.as_deref(), total_s),
                 headers: Vec::new(),
+                proxy: None,
             }],
             input_format: Some("lavfi".into()),
             mode: VideoMode::Transcode,
@@ -2183,6 +2196,7 @@ async fn start_obs(
             inputs: vec![StreamInput {
                 url: "pipe:0".into(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             input_format: Some("flv".into()),
             mode: VideoMode::Transcode,
@@ -2770,6 +2784,7 @@ mod tests {
                 inputs: vec![StreamInput {
                     url: file.to_string_lossy().into_owned(),
                     headers: vec![],
+                    proxy: None,
                 }],
                 title: "plik".into(),
                 duration_s: Some(6.0),
@@ -2849,6 +2864,7 @@ mod tests {
             host_resolver: Arc::new(crate::rules::TableHostResolver::new(&[])),
             check_viewer_media: true,
             viewer_resolver: None,
+            viewer_proxy: None,
         });
         Fixture {
             _dir: dir,
@@ -2889,6 +2905,7 @@ mod tests {
                     .map(|url| StreamInput {
                         url: (*url).to_string(),
                         headers: vec![],
+                        proxy: None,
                     })
                     .collect(),
                 title: "film".into(),
@@ -2921,6 +2938,7 @@ mod tests {
             host_resolver: Arc::new(hosts),
             check_viewer_media: true,
             viewer_resolver: None,
+            viewer_proxy: None,
         })
     }
 
@@ -2976,6 +2994,45 @@ mod tests {
             err.render(Lang::Pl),
             "Linki do sieci lokalnej lub do tego komputera są niedozwolone."
         );
+    }
+
+    /// Every input of a viewer's link goes to ffmpeg/ffprobe with the egress guard; the owner's
+    /// stay direct (the owner may play from the home network).
+    #[tokio::test]
+    async fn only_the_inputs_of_a_viewers_link_go_through_the_egress_guard() {
+        let mut factory = factory_for_media(vec![]);
+        Arc::get_mut(&mut factory.deps).unwrap().viewer_proxy =
+            Some("http://vrcinema:s@127.0.0.1:9".into());
+        let stream = || ResolvedStream {
+            inputs: ["https://cdn.example/v.mp4", "https://cdn.example/a.m4a"]
+                .iter()
+                .map(|url| StreamInput {
+                    url: (*url).into(),
+                    headers: vec![],
+                    proxy: None,
+                })
+                .collect(),
+            ..ResolvedStream::default()
+        };
+        let source = "https://cdn.example/watch";
+        let viewer = checked_inputs(&factory.deps, true, source, stream())
+            .await
+            .unwrap();
+        assert!(
+            viewer
+                .inputs
+                .iter()
+                .all(|i| i.proxy.as_deref() == Some("http://vrcinema:s@127.0.0.1:9"))
+        );
+        let args = crate::pipeline::ffmpeg_args::input_options(&viewer.inputs[0]);
+        let at = args.iter().position(|a| a == "-http_proxy").unwrap();
+        assert_eq!(args[at + 1], "http://vrcinema:s@127.0.0.1:9");
+        let owner = checked_inputs(&factory.deps, false, source, stream())
+            .await
+            .unwrap();
+        assert!(owner.inputs.iter().all(|i| i.proxy.is_none()));
+        let args = crate::pipeline::ffmpeg_args::input_options(&owner.inputs[0]);
+        assert!(!args.iter().any(|a| a == "-http_proxy"));
     }
 
     #[tokio::test]
@@ -3196,6 +3253,7 @@ mod tests {
             host_resolver: Arc::new(hosts),
             check_viewer_media: true,
             viewer_resolver: None,
+            viewer_proxy: None,
         })
         .with_prober(Arc::new(FakeProber {
             denied,
@@ -3974,6 +4032,7 @@ mod tests {
             inputs: vec![StreamInput {
                 url: source.to_string_lossy().into_owned(),
                 headers: vec![],
+                proxy: None,
             }],
             input_format: None,
             mode: VideoMode::Transcode,
@@ -4226,6 +4285,7 @@ mod tests {
             inputs: vec![StreamInput {
                 url: dir.path().join("brak.mp4").to_string_lossy().into_owned(),
                 headers: vec![],
+                proxy: None,
             }],
             input_format: None,
             mode: VideoMode::Transcode,
@@ -4582,6 +4642,7 @@ mod tracks_real {
         let input = StreamInput {
             url: sample.to_string_lossy().into_owned(),
             headers: Vec::new(),
+            proxy: None,
         };
         let info = probe_video(&ffprobe, std::slice::from_ref(&input))
             .await

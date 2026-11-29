@@ -583,9 +583,21 @@ pub async fn probe_duration(
     url: &str,
     headers: &[(String, String)],
 ) -> Option<f64> {
+    probe_duration_via(ffprobe, url, headers, None).await
+}
+
+/// [`probe_duration`] of an address fetched through `proxy` (the egress guard of viewers'
+/// links); `None`: direct.
+pub async fn probe_duration_via(
+    ffprobe: &Path,
+    url: &str,
+    headers: &[(String, String)],
+    proxy: Option<String>,
+) -> Option<f64> {
     let input = StreamInput {
         url: url.to_string(),
         headers: headers.to_vec(),
+        proxy,
     };
     probe_with_timeout(ffprobe, &[input], DURATION_TIMEOUT, false)
         .await
@@ -1050,6 +1062,7 @@ mod tests {
         let input = StreamInput {
             url: file.to_string_lossy().into_owned(),
             headers: vec![],
+            proxy: None,
         };
         let info = probe_video(&ffprobe, std::slice::from_ref(&input))
             .await
@@ -1085,6 +1098,7 @@ mod tests {
         let input = StreamInput {
             url: missing.to_string_lossy().into_owned(),
             headers: vec![],
+            proxy: None,
         };
         let err = probe_video(&ffprobe, std::slice::from_ref(&input))
             .await

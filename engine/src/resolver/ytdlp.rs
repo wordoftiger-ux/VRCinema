@@ -177,6 +177,7 @@ pub fn parse_ytdlp_resolve(j: &Value) -> Result<ResolvedStream, ResolveError> {
                 Ok(StreamInput {
                     url: url.to_string(),
                     headers: headers(f.get("http_headers")),
+                    proxy: None,
                 })
             })
             .collect::<Result<Vec<_>, ResolveError>>()?
@@ -184,6 +185,7 @@ pub fn parse_ytdlp_resolve(j: &Value) -> Result<ResolvedStream, ResolveError> {
         vec![StreamInput {
             url: url.to_string(),
             headers: headers(j.get("http_headers")),
+            proxy: None,
         }]
     } else {
         return Err(no_url());
@@ -879,6 +881,7 @@ mod tests {
             vec![StreamInput {
                 url: "https://cdn/x.mp4".into(),
                 headers: vec![("Referer".into(), "https://cda.pl".into())],
+                proxy: None,
             }]
         );
     }

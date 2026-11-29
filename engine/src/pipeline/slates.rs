@@ -467,6 +467,7 @@ async fn cut_slate(
         inputs: vec![StreamInput {
             url: filter,
             headers: vec![],
+            proxy: None,
         }],
         input_format: Some("lavfi".into()),
         mode: VideoMode::Transcode,

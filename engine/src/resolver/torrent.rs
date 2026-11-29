@@ -66,6 +66,7 @@ impl MediaResolver for TorrentResolver {
             inputs: vec![StreamInput {
                 url: self.hub.local_url(&hash),
                 headers: Vec::new(),
+                proxy: None,
             }],
             title: m.name.unwrap_or(hash),
             duration_s: None,

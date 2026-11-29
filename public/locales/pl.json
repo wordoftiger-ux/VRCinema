@@ -553,6 +553,7 @@
   "log.request_list_received": "Lista zgłoszeń od widza {viewer}: dodano {added}, pominięto {skipped} ({status})",
   "log.request_received": "Zgłoszenie od widza {viewer}: „{title}” ({status})",
   "log.viewer_link_failed": "Nie udało się odczytać linku od widza {viewer}: {reason}",
+  "log.egress_refused": "Media z linku widza próbowały połączyć się z {host} (port {port}); odmowa: {reason}",
   "log.upload_received": "Plik od widza {viewer}: „{title}” ({mb} MB, {status})",
   "log.uploads_unavailable": "Nie można użyć folderu na pliki widzów: {error}",
   "log.restart_failed_reverting": "Serwer nie wystartował z nowymi ustawieniami: {error}. Przywracam poprzednie.",

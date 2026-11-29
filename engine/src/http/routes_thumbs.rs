@@ -168,6 +168,7 @@ async fn frame(ffmpeg: &Path, file: &Path, seek: Option<f64>, out: &Path) -> boo
         &crate::resolver::StreamInput {
             url: file.to_string_lossy().into_owned(),
             headers: Vec::new(),
+            proxy: None,
         },
     ));
     if let Some(s) = seek {

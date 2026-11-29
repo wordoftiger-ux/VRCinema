@@ -804,6 +804,7 @@ impl MediaResolver for UploadResolver {
             inputs: vec![StreamInput {
                 url: file.to_string_lossy().into_owned(),
                 headers: Vec::new(),
+                proxy: None,
             }],
             duration_s: None,
             is_live: false,

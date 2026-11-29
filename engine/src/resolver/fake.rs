@@ -68,6 +68,7 @@ fn parse_entry(v: &Value) -> FakeEntry {
                             .collect()
                     })
                     .unwrap_or_default(),
+                proxy: None,
             })
             .collect()
     });

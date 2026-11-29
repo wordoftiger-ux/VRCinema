@@ -550,6 +550,7 @@
   "log.request_list_received": "Lista de solicitudes del espectador {viewer}: {added} agregados, {skipped} omitidos ({status})",
   "log.request_received": "Solicitud del espectador {viewer}: \"{title}\" ({status})",
   "log.viewer_link_failed": "No se pudo leer un enlace del espectador {viewer}: {reason}",
+  "log.egress_refused": "El contenido del enlace de un espectador intentó conectar con {host} (puerto {port}); rechazado: {reason}",
   "log.upload_received": "Archivo del espectador {viewer}: \"{title}\" ({mb} MB, {status})",
   "log.uploads_unavailable": "No se puede usar la carpeta de archivos de los espectadores: {error}",
   "log.restart_failed_reverting": "El servidor no se inició con la nueva configuración: {error}. Se restaura la anterior.",

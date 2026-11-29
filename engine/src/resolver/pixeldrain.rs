@@ -84,6 +84,20 @@ impl ReqwestHttp {
             client: reqwest::Client::builder().timeout(HTTP_TIMEOUT).build()?,
         })
     }
+
+    /// The client of viewers' links: every request (redirects too) through `proxy`, the
+    /// egress guard; `None`: [`Self::new`].
+    pub fn with_proxy(proxy: Option<&str>) -> Result<Self, reqwest::Error> {
+        let Some(proxy) = proxy else {
+            return Self::new();
+        };
+        Ok(Self {
+            client: reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .proxy(reqwest::Proxy::all(proxy)?)
+                .build()?,
+        })
+    }
 }
 
 #[async_trait]
@@ -269,6 +283,7 @@ impl MediaResolver for PixeldrainResolver {
             inputs: vec![StreamInput {
                 url: stream_url,
                 headers: self.headers(),
+                proxy: None,
             }],
             title: info.name,
             duration_s,

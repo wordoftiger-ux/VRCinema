@@ -547,6 +547,7 @@
   "log.request_list_received": "Request list from viewer {viewer}: {added} added, {skipped} skipped ({status})",
   "log.request_received": "Request from viewer {viewer}: \"{title}\" ({status})",
   "log.viewer_link_failed": "A link from viewer {viewer} could not be read: {reason}",
+  "log.egress_refused": "Media of a viewer's link tried to reach {host} (port {port}); refused: {reason}",
   "log.upload_received": "File from viewer {viewer}: \"{title}\" ({mb} MB, {status})",
   "log.uploads_unavailable": "The folder for viewers’ files cannot be used: {error}",
   "log.restart_failed_reverting": "The server did not start with the new settings: {error}. Restoring the previous ones.",

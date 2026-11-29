@@ -16,6 +16,9 @@ pub struct PlaylistEntry {
 pub struct StreamInput {
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// The egress guard ([`crate::egress`]) ffmpeg/ffprobe fetch it through (`-http_proxy`):
+    /// set on every input of a viewer's link; `None`: direct (the owner's links).
+    pub proxy: Option<String>,
 }
 
 /// A source resolved into concrete inputs (video, optionally a separate audio input).
