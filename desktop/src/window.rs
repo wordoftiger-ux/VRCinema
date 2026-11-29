@@ -269,13 +269,38 @@ fn app_ports(app: &AppHandle) -> Vec<u16> {
     ports
 }
 
+/// The least time between two openings of the browser: a script in the window cannot flood
+/// the owner with tabs (WebView2 does not tell wry whether a click caused the request).
+const BROWSER_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Whether the browser may be opened now (once per [`BROWSER_INTERVAL`]).
+fn browser_slot_free() -> bool {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    if last.is_some_and(|t| now.duration_since(t) < BROWSER_INTERVAL) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+/// [`crate::open_in_browser`] for an address the window asked for, rate-limited.
+fn open_external(url: &Url) {
+    if browser_slot_free() {
+        crate::open_in_browser(url.as_str());
+    }
+}
+
 /// Top-level navigation of the window: only the app's own server; other web addresses go to
-/// the browser instead.
+/// the browser instead. A frame inside a page is not reported here (wry hooks top-level
+/// navigation only); the engine's pages forbid frames altogether (CSP `frame-src 'none'`).
 fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
     match link_policy(url, &app_ports(app)) {
         LinkPolicy::InApp => true,
         LinkPolicy::Browser => {
-            crate::open_in_browser(url.as_str());
+            open_external(url);
             false
         }
         LinkPolicy::Block => false,
@@ -290,7 +315,7 @@ fn new_window(app: &AppHandle, url: Url) -> NewWindowResponse<tauri::Wry> {
     if is_air_window_url(&url, &ports) {
         open_air_window(app, url);
     } else if link_policy(&url, &ports) != LinkPolicy::Block {
-        crate::open_in_browser(url.as_str());
+        open_external(&url);
     }
     NewWindowResponse::Deny
 }
