@@ -6,18 +6,17 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION, REFERRER_POLICY, SET_COOKIE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use super::auth::{
-    AdminAuth, SESSION_TTL_MS, check_password, create_desktop_session_token, create_session_token,
-    session_cookie, verify_password,
+    AdminAuth, COOKIE_MAX_AGE_S, SessionKind, check_password, session_cookie, verify_password,
 };
 use super::{
-    ApiError, ApiResult, AppState, Ctx, JsonBody, asset_response, json_ok, json_response, num_json,
-    public_item, routes_addons, state_map,
+    ApiError, ApiResult, AppState, Ctx, DirectLocal, JsonBody, asset_response, json_ok,
+    json_response, num_json, public_item, routes_addons, session_token, state_map,
 };
 use crate::db::{AddedBy, ItemStatus, LinkMode, NewItem, QueueRepo};
 use crate::i18n::Msg;
@@ -521,52 +520,52 @@ async fn login(State(state): State<AppState>, ctx: Ctx, JsonBody(body): JsonBody
             &[],
         ));
     }
-    {
-        // One lock scope for check, comparison and registration: concurrent wrong passwords
-        // cannot all pass the check before any of them is registered. The lock is a tokio one
-        // so it can be held across the blocking Argon2 verification without stalling workers.
-        let mut limiter = state.login_limiter.lock().await;
-        if limiter.peek(&ctx.ip) >= super::LOGIN_FAILURES as usize {
-            return Err(ApiError::coded(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too_many_logins",
-                &[],
-            ));
-        }
-        let ok = match &auth {
-            AdminAuth::PlainPassword(expected) => check_password(password, expected),
-            AdminAuth::App { password_hash, .. } => match (password, password_hash.as_deref()) {
-                (Some(p), Some(h)) => {
-                    let (p, h) = (p.to_string(), h.to_string());
-                    tokio::task::spawn_blocking(move || verify_password(&p, &h))
-                        .await
-                        .unwrap_or(false)
-                }
-                _ => false,
-            },
-        };
-        if !ok {
-            limiter.hit(&ctx.ip);
-            return Err(ApiError::coded(
-                StatusCode::UNAUTHORIZED,
-                "wrong_password",
-                &[],
-            ));
-        }
+    // Checked and registered as a failure at once, before the comparison: concurrent wrong
+    // passwords cannot all pass the check. A right password takes its failure back. No lock
+    // is held while Argon2 runs; a few places bound how many run at once.
+    let attempt = state.begin_login(&ctx.ip)?;
+    let ok = match &auth {
+        AdminAuth::PlainPassword(expected) => check_password(password, expected),
+        AdminAuth::App { password_hash, .. } => match (password, password_hash.as_deref()) {
+            (Some(p), Some(h)) => {
+                let Ok(_place) = state.login_work.acquire().await else {
+                    return Err(ApiError::Internal("login semaphore closed".into()));
+                };
+                let (p, h) = (p.to_string(), h.to_string());
+                tokio::task::spawn_blocking(move || verify_password(&p, &h))
+                    .await
+                    .unwrap_or(false)
+            }
+            _ => false,
+        },
+    };
+    if !ok {
+        return Err(ApiError::coded(
+            StatusCode::UNAUTHORIZED,
+            "wrong_password",
+            &[],
+        ));
     }
+    state.refund_login(attempt);
     let now = crate::db::now_ms().max(0) as u64;
-    let token = create_session_token(&state.remote_session_secret(&auth), SESSION_TTL_MS, now);
-    let cookie = session_cookie(&token, ctx.https, SESSION_TTL_MS / 1000);
+    let token = state.sessions.issue(
+        SessionKind::Remote,
+        &state.remote_session_secret(&auth),
+        now,
+    );
+    let cookie = session_cookie(&token, ctx.https, COOKIE_MAX_AGE_S);
     Ok(with_cookie(&cookie))
 }
 
 /// One-time login of the app window. Neither the key nor the query string is logged, and the
 /// redirect target does not carry the key. A wrong, used or missing key gets no session but
 /// the same redirect: the window then shows the interface's "session ended" card (with its
-/// title bar — the window has no frame) instead of a bare error.
+/// title bar — the window has no frame) instead of a bare error. Only a request from this
+/// computer directly can use the key (the home network and the tunnel never can).
 async fn desktop_login(
     State(state): State<AppState>,
     ctx: Ctx,
+    DirectLocal(local): DirectLocal,
     RawQuery(query): RawQuery,
 ) -> Response {
     let key = query.as_deref().and_then(|q| {
@@ -579,19 +578,23 @@ async fn desktop_login(
     headers.insert(LOCATION, HeaderValue::from_static("/admin"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if !key.is_some_and(|k| state.desktop_key().redeem(&k)) {
+    if !local || !key.is_some_and(|k| state.desktop_key().redeem(&k)) {
         return res;
     }
     let now = crate::db::now_ms().max(0) as u64;
-    let token = create_desktop_session_token(&state.config.session_secret, SESSION_TTL_MS, now);
-    let cookie = session_cookie(&token, ctx.https, SESSION_TTL_MS / 1000);
+    let token = state.sessions.issue(SessionKind::Desktop, "", now);
+    let cookie = session_cookie(&token, ctx.https, COOKIE_MAX_AGE_S);
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         res.headers_mut().insert(SET_COOKIE, value);
     }
     res
 }
 
-async fn logout(ctx: Ctx) -> Response {
+/// Ends the session on the server too (the cookie alone would stay valid if it was copied).
+async fn logout(State(state): State<AppState>, ctx: Ctx, headers: HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        state.sessions.revoke(&token);
+    }
     with_cookie(&session_cookie("", ctx.https, 0))
 }
 

@@ -1821,6 +1821,8 @@
   "errors.capture_unknown_source": "Dieses Fenster oder Gerät ist nicht mehr in der Liste. Aktualisieren Sie die Liste und wählen Sie es erneut aus.",
   "errors.capture_preview_failed": "Keine Vorschau: {detail}",
   "errors.capture_unavailable": "Aufnahmen sind hier nicht verfügbar.",
+  "errors.cross_site_refused": "Abgelehnt: Diese Änderung kam nicht von der Seite des Programms selbst.",
+  "errors.host_not_allowed": "Diese Adresse führt nicht zu diesem Programm. Öffnen Sie es unter der Adresse, die das Programm anzeigt.",
   "log.capture_start": "Aufnahme #{id} gestartet ({kind}, {fps} fps, {height}p)",
   "log.capture_added": "Aufnahme #{id} zur Warteschlange hinzugefügt ({kind})",
   "log.capture_stopped": "Aufnahme vom Betreiber beendet (beendet: {count})",

@@ -1,7 +1,8 @@
 // Settings → Internet: the built-in tunnel (on/off, quick or permanent link with the wizard),
 // the pauses, and — only while the tunnel is off — the address typed by hand and the trust in
 // Cloudflare's headers. A remote panel does all of it (spec section 2) but setting up or
-// deleting the permanent link (the Cloudflare login happens on the computer) and the trust in
+// deleting the permanent link (the Cloudflare login happens on the computer), the address typed
+// by hand (the stream's slates, its QR code and the viewers' links show it) and the trust in
 // Cloudflare's headers (it decides who a request comes from); a session that came through the
 // tunnel is asked first when an action ends its connection.
 
@@ -12,7 +13,7 @@ import { t } from '../../i18n.js';
 import { NamedLink } from '../../components/named-wizard.js';
 import { reconnectTunnel, switchTunnel } from '../../components/tunnel-actions.js';
 import { sessionViaTunnel, tunnel } from '../../store.js';
-import { Block, Note, Row, Switch, WindowNote, saveWith, useAccess, useConfig, useNote } from './common.js';
+import { Block, Note, Row, Switch, WindowNote, WindowOnlyHint, saveWith, useAccess, useConfig, useNote } from './common.js';
 
 const STATE_KEYS = {
   off: 'settings.internet.state_off',
@@ -86,9 +87,10 @@ export function Internet() {
                 saveWith(say, { publicUrl: address.trim() }, t('settings.internet.manual_saved'));
               }}>
                 <input type="url" class="txt" aria-label=${t('settings.internet.manual')} placeholder="https://example.trycloudflare.com"
-                  value=${address} onInput=${(e) => setAddress(e.target.value)} />
-                <button type="submit" class="btn">${t('settings.save')}</button>
+                  value=${address} disabled=${!windowed} onInput=${(e) => setAddress(e.target.value)} />
+                <button type="submit" class="btn" disabled=${!windowed}>${t('settings.save')}</button>
               </form>
+              <${WindowOnlyHint} />
               <${Row} title=${t('settings.internet.trust')} hint=${t('settings.internet.trust_hint')} windowOnly>
                 <${Switch} label=${t('settings.internet.trust')} checked=${Boolean(cfg.trustCloudflare)} disabled=${!windowed}
                   onChange=${(v) => saveWith(say, { trustCloudflare: v }, v ? t('settings.internet.trust_on') : t('settings.internet.trust_off'))} />

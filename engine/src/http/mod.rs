@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod client_ip;
+mod guard;
 mod routes_addons;
 mod routes_admin;
 mod routes_audio;
@@ -18,6 +19,7 @@ mod routes_thumbs;
 mod routes_torrent;
 mod routes_tracks;
 mod routes_uploads;
+pub mod serve;
 mod viewer_lists;
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -46,12 +48,43 @@ use crate::pipeline::channel::ChannelState;
 use crate::resolver::MediaResolver;
 use crate::rules::{HostResolver, RateLimiter, SystemHostResolver, system_clock};
 
-use auth::{AdminAuth, DesktopKey, SESSION_COOKIE, SessionKind, parse_cookies, session_kind};
-use client_ip::{Trust, get_client_ip, is_https};
+use auth::{AdminAuth, DesktopKey, SESSION_COOKIE, SessionKind, SessionStore, parse_cookies};
+use client_ip::{Trust, get_client_ip, is_https, limit_key};
 
 const LOGIN_FAILURES: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Failed remote logins from all addresses together per [`LOGIN_WINDOW`]: above this every
+/// login waits for the window to pass (the window itself never logs in with the password).
+const LOGIN_FAILURES_ALL: u32 = 30;
+/// Argon2 verifications of remote logins running at once; more wait for a place.
+const LOGIN_ARGON2_PARALLEL: usize = 2;
+
+/// Headers a request passed on by a proxy or by cloudflared carries; the window never sends them.
+pub(crate) const FORWARDED_HEADERS: [&str; 8] = [
+    "cf-connecting-ip",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "forwarded",
+    "x-real-ip",
+    "cf-ray",
+    "cf-visitor",
+];
+
+/// The request comes from this computer directly: a loopback socket peer and none of the
+/// headers a tunnel or a proxy adds (cloudflared and a reverse proxy are loopback peers too).
+pub(crate) fn direct_from_this_computer(
+    extensions: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> bool {
+    extensions
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|c| c.0.ip().to_canonical().is_loopback())
+        && FORWARDED_HEADERS.iter().all(|h| !headers.contains_key(*h))
+}
 const BODY_LIMIT: usize = 16 * 1024;
+
+pub use guard::host_of;
 
 pub type LogFn = Arc<dyn Fn(Msg) + Send + Sync>;
 
@@ -122,7 +155,16 @@ pub struct AppState {
     /// Skip votes of the film on air, and their limit (per address).
     pub(crate) skip_votes: Arc<Mutex<routes_skip_vote::SkipVotes>>,
     pub(crate) skip_limiter: Arc<Mutex<RateLimiter>>,
-    pub login_limiter: Arc<tokio::sync::Mutex<RateLimiter>>,
+    /// Failed remote logins per address, and of all addresses together.
+    pub login_limiter: Arc<Mutex<RateLimiter>>,
+    login_limiter_all: Arc<Mutex<RateLimiter>>,
+    /// Bounds the Argon2 runs of remote logins (no lock is held while one runs).
+    login_work: Arc<tokio::sync::Semaphore>,
+    /// The admin sessions of this run (window and remote panel).
+    pub(crate) sessions: Arc<SessionStore>,
+    /// The port this server listens on (`None`: not known, e.g. in tests): a `Host` naming this
+    /// computer with another port is refused.
+    bound_port: Option<u16>,
     /// Guessing limits of nick PINs and recovery codes (per address and per nick).
     pub(crate) pin_guard: Arc<Mutex<crate::nick_pin::PinGuard>>,
     /// Bounds the Argon2 runs of nick PINs running at once.
@@ -225,6 +267,7 @@ impl AppState {
                 trust_cloudflare: LiveValue::new(config.trust_cloudflare),
                 cloudflare_from_loopback_only: LiveValue::new(false),
                 public_url: LiveValue::new(config.public_url.clone()),
+                extra_hosts: LiveValue::new(Vec::new()),
                 encoder: LiveValue::new(crate::config::VideoEncoder::Libx264),
                 ytdlp_cookies: LiveValue::new(None),
                 pixeldrain_api_key: LiveValue::new(None),
@@ -264,7 +307,15 @@ impl AppState {
                 Duration::from_secs(60),
                 system_clock(),
             ))),
-            login_limiter: Arc::new(tokio::sync::Mutex::new(login_limiter)),
+            login_limiter: Arc::new(Mutex::new(login_limiter)),
+            login_limiter_all: Arc::new(Mutex::new(RateLimiter::new(
+                LOGIN_FAILURES_ALL,
+                LOGIN_WINDOW,
+                system_clock(),
+            ))),
+            login_work: Arc::new(tokio::sync::Semaphore::new(LOGIN_ARGON2_PARALLEL)),
+            sessions: Arc::default(),
+            bound_port: None,
             skip_votes: Arc::default(),
             skip_limiter: Arc::new(Mutex::new(routes_skip_vote::new_limiter())),
             pin_guard: Arc::new(Mutex::new(crate::nick_pin::PinGuard::system())),
@@ -487,19 +538,14 @@ impl AppState {
         else {
             return false;
         };
-        let local = req
-            .extensions()
-            .get::<ConnectInfo<std::net::SocketAddr>>()
-            .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
-        let forwarded = [
-            "cf-connecting-ip",
-            "x-forwarded-for",
-            "forwarded",
-            "x-real-ip",
-        ]
-        .iter()
-        .any(|h| headers.contains_key(*h));
-        local && !forwarded && auth::safe_equal(presented.trim(), expected)
+        direct_from_this_computer(req.extensions(), headers)
+            && auth::safe_equal(presented.trim(), expected)
+    }
+
+    /// The port the server listens on (a `Host` of this computer must name it).
+    pub fn with_bound_port(mut self, port: u16) -> Self {
+        self.bound_port = Some(port);
+        self
     }
 
     pub fn with_log(mut self, log: LogFn) -> Self {
@@ -519,11 +565,25 @@ impl AppState {
     }
 
     /// Takes effect for the next request (remote switch / password changed in settings).
+    /// Remote sessions end when the key they are bound to changes (a new password, the panel
+    /// switched on again) or the panel is switched off.
     pub fn set_admin_auth(&self, auth: AdminAuth) {
-        *self
+        let mut current = self
             .admin_auth
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = auth;
+            .unwrap_or_else(PoisonError::into_inner);
+        let ends_remote = match &auth {
+            AdminAuth::App {
+                remote_enabled: false,
+                ..
+            } => true,
+            _ => self.remote_session_secret(&current) != self.remote_session_secret(&auth),
+        };
+        *current = auth;
+        drop(current);
+        if ends_remote {
+            self.sessions.revoke_remote();
+        }
     }
 
     pub fn admin_auth(&self) -> AdminAuth {
@@ -677,12 +737,11 @@ impl AppState {
             .collect()
     }
 
-    /// `CF-Connecting-IP` counts for a request from `peer`: trust switched on, and when it comes
-    /// from the app's tunnel only for loopback peers (cloudflared), so nobody on the LAN can
-    /// forge a viewer address.
+    /// `CF-Connecting-IP` counts for a request from `peer`: trust switched on (the tunnel's or
+    /// the manual `trustCloudflare`) and a loopback peer (cloudflared, or a proxy on this
+    /// computer), so nobody on the LAN can forge a viewer address.
     fn trusts_cloudflare(&self, peer: &str) -> bool {
-        self.live.trust_cloudflare.get()
-            && (!self.live.cloudflare_from_loopback_only.get() || is_loopback(peer))
+        self.live.trust_cloudflare.get() && is_loopback(peer)
     }
 
     /// The request came through the app's own tunnel: cloudflared (a loopback peer) passed it
@@ -698,8 +757,10 @@ impl AppState {
                 .is_some_and(|v| !v.trim().is_empty())
     }
 
+    /// The forwarding headers of a proxy count (`TRUST_PROXY`, Cloudflare): only from a
+    /// loopback peer.
     fn trusted(&self, peer: &str) -> bool {
-        self.trusts_cloudflare(peer) || self.config.trust_proxy
+        self.trusts_cloudflare(peer) || (self.config.trust_proxy && is_loopback(peer))
     }
 
     /// Key remote-session tokens are signed with: the session secret in `.env` mode; in the app
@@ -720,38 +781,119 @@ impl AppState {
         }
     }
 
-    /// Kind of the valid session on the request, if any. With the remote panel switched off
-    /// only window sessions count (a remote cookie issued earlier stops working).
-    fn session(&self, headers: &HeaderMap) -> Option<SessionKind> {
-        let cookies = parse_cookies(headers.get(COOKIE).and_then(|v| v.to_str().ok()));
-        let token = cookies.get(SESSION_COOKIE).map(String::as_str);
+    /// Kind of the valid session on the request, if any. A window session counts only on a
+    /// request from this computer directly ([`direct_from_this_computer`]: never from the home
+    /// network or through the tunnel, even with its cookie); with the remote panel switched off
+    /// only window sessions count.
+    pub(crate) fn session(
+        &self,
+        headers: &HeaderMap,
+        extensions: &axum::http::Extensions,
+    ) -> Option<SessionKind> {
+        let token = session_token(headers)?;
         let now = crate::db::now_ms().max(0) as u64;
         let auth = self.admin_auth();
-        match &auth {
-            AdminAuth::PlainPassword(_) => session_kind(token, &self.config.session_secret, now),
-            AdminAuth::App { remote_enabled, .. } => {
-                // Window sessions: the plain secret. Remote ones: only the derived key.
-                if session_kind(token, &self.config.session_secret, now)
-                    == Some(SessionKind::Desktop)
-                {
-                    return Some(SessionKind::Desktop);
-                }
-                let key = self.remote_session_secret(&auth);
-                (*remote_enabled && session_kind(token, &key, now) == Some(SessionKind::Remote))
-                    .then_some(SessionKind::Remote)
+        let key = self.remote_session_secret(&auth);
+        match self.sessions.check(Some(&token), &key, now)? {
+            SessionKind::Desktop => {
+                direct_from_this_computer(extensions, headers).then_some(SessionKind::Desktop)
+            }
+            SessionKind::Remote => {
+                let enabled = match &auth {
+                    AdminAuth::PlainPassword(_) => true,
+                    AdminAuth::App { remote_enabled, .. } => *remote_enabled,
+                };
+                enabled.then_some(SessionKind::Remote)
             }
         }
     }
 
-    /// The request comes from the program's window (its session): what is the window's own
-    /// (a folder path on this computer) is shown and changed only there; a remote panel and the
-    /// control token are not the window.
-    pub(crate) fn is_window(&self, headers: &HeaderMap) -> bool {
-        self.session(headers) == Some(SessionKind::Desktop)
+    fn is_admin(&self, req: &Request) -> bool {
+        self.session(req.headers(), req.extensions()).is_some()
     }
 
-    fn is_admin(&self, headers: &HeaderMap) -> bool {
-        self.session(headers).is_some()
+    /// Registers a remote login attempt from `ip` as a failure before the password is compared
+    /// (see [`AppState::refund_login`]); 429 while this address, or all addresses together,
+    /// failed too often.
+    pub(crate) fn begin_login(&self, ip: &str) -> Result<LoginAttempt, ApiError> {
+        let mut one = self
+            .login_limiter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut all = self
+            .login_limiter_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if one.peek(ip) >= LOGIN_FAILURES as usize || all.peek("*") >= LOGIN_FAILURES_ALL as usize {
+            return Err(ApiError::coded(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_logins",
+                &[],
+            ));
+        }
+        one.hit(ip);
+        all.hit("*");
+        Ok(LoginAttempt(ip.to_string()))
+    }
+
+    /// The attempt succeeded: its failure is taken back.
+    pub(crate) fn refund_login(&self, attempt: LoginAttempt) {
+        self.login_limiter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unhit(&attempt.0);
+        self.login_limiter_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unhit("*");
+    }
+}
+
+/// A remote login attempt registered by [`AppState::begin_login`].
+pub(crate) struct LoginAttempt(String);
+
+/// Whether the request comes from this computer directly ([`direct_from_this_computer`]).
+pub(crate) struct DirectLocal(pub bool);
+
+impl<S: Send + Sync> FromRequestParts<S> for DirectLocal {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(direct_from_this_computer(
+            &parts.extensions,
+            &parts.headers,
+        )))
+    }
+}
+
+/// The session cookie's token of a request, if any.
+pub(crate) fn session_token(headers: &HeaderMap) -> Option<String> {
+    let cookies = parse_cookies(headers.get(COOKIE).and_then(|v| v.to_str().ok()));
+    cookies
+        .get(SESSION_COOKIE)
+        .filter(|t| !t.is_empty())
+        .cloned()
+}
+
+/// The admin session of the request (`None`: none). The window's own parts (a folder path on
+/// this computer) are shown and changed only with `Some(Desktop)`; a remote panel and the
+/// control token are not the window.
+pub(crate) struct Session(pub Option<SessionKind>);
+
+impl Session {
+    pub(crate) fn is_window(&self) -> bool {
+        self.0 == Some(SessionKind::Desktop)
+    }
+}
+
+impl FromRequestParts<AppState> for Session {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(state.session(&parts.headers, &parts.extensions)))
     }
 }
 
@@ -766,7 +908,7 @@ impl FromRequestParts<AppState> for DesktopSession {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        match state.session(&parts.headers) {
+        match state.session(&parts.headers, &parts.extensions) {
             Some(SessionKind::Desktop) => Ok(Self),
             Some(SessionKind::Remote) => {
                 Err(ApiError::coded(StatusCode::FORBIDDEN, "window_only", &[]))
@@ -805,7 +947,7 @@ impl FromRequestParts<AppState> for PanelSession {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         state
-            .session(&parts.headers)
+            .session(&parts.headers, &parts.extensions)
             .map(Self)
             .ok_or_else(|| ApiError::coded(StatusCode::UNAUTHORIZED, "login_required", &[]))
     }
@@ -1131,6 +1273,7 @@ impl<S: Send + Sync> FromRequest<S> for JsonBody {
 
 /// Who is asking and how they reached us.
 pub(crate) struct Ctx {
+    /// The client's address as a limit key ([`limit_key`]: an IPv6 client is its /64).
     pub ip: String,
     pub base_url: String,
     pub https: bool,
@@ -1153,9 +1296,10 @@ impl FromRequestParts<AppState> for Ctx {
         let cfg = &state.config;
         let trust = Trust {
             cloudflare: state.trusts_cloudflare(&remote),
-            proxy: cfg.trust_proxy,
+            proxy: cfg.trust_proxy && is_loopback(&remote),
         };
-        let ip = get_client_ip(&parts.headers, &remote, trust);
+        // Every per-address limit, vote and "mine" counts an IPv6 client by its /64.
+        let ip = limit_key(&get_client_ip(&parts.headers, &remote, trust));
         let https = is_https(&parts.headers, false, state.trusted(&remote));
         let public_url = state.live.public_url.get();
         let base_url = if public_url.is_empty() {
@@ -1502,6 +1646,7 @@ pub fn build_router(state: AppState) -> Router {
                 ApiError::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal", &[]).into_response()
             },
         ))
+        .layer(middleware::from_fn_with_state(state.clone(), guard::guard))
         // Outermost: also the answer of a panic is put into the request's language.
         .layer(middleware::from_fn_with_state(
             state.clone(),

@@ -1,5 +1,6 @@
 // Requests to the engine. Every request carries the interface's language, so error messages
-// come back in it.
+// come back in it, and `X-VRCinema: 1`: the engine takes the owner's writes only with it (a
+// page of another site cannot send it).
 
 import { lang, t } from './i18n.js';
 
@@ -24,7 +25,7 @@ const DEFAULT_TIMEOUT_MS = 10000;
  * default).
  */
 export async function api(method, path, body, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const headers = { 'X-VRCinema-Lang': lang.value };
+  const headers = { 'X-VRCinema-Lang': lang.value, 'X-VRCinema': '1' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
@@ -61,7 +62,7 @@ export async function apiUpload(method, path, blob, { timeoutMs = 300000 } = {})
   try {
     res = await fetch(path, {
       method,
-      headers: { 'X-VRCinema-Lang': lang.value, 'Content-Type': blob.type || 'application/octet-stream' },
+      headers: { 'X-VRCinema-Lang': lang.value, 'X-VRCinema': '1', 'Content-Type': blob.type || 'application/octet-stream' },
       body: blob,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -92,7 +93,7 @@ export async function apiBlob(path, body, { timeoutMs = DEFAULT_TIMEOUT_MS } = {
   try {
     res = await fetch(path, {
       method: 'POST',
-      headers: { 'X-VRCinema-Lang': lang.value, 'Content-Type': 'application/json' },
+      headers: { 'X-VRCinema-Lang': lang.value, 'X-VRCinema': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       credentials: 'same-origin',
       cache: 'no-store',

@@ -1840,6 +1840,8 @@
   "errors.capture_unknown_source": "Esta ventana o este dispositivo ya no está en la lista. Actualice la lista y vuelva a elegirlo.",
   "errors.capture_preview_failed": "No hay vista previa: {detail}",
   "errors.capture_unavailable": "La captura no está disponible aquí.",
+  "errors.cross_site_refused": "Rechazado: este cambio no vino de la propia página del programa.",
+  "errors.host_not_allowed": "Esta dirección no lleva a este programa. Ábralo en la dirección que muestra el programa.",
   "log.capture_start": "Captura #{id} iniciada ({kind}, {fps} fps, {height}p)",
   "log.capture_added": "Captura #{id} agregada a la cola ({kind})",
   "log.capture_stopped": "El propietario detuvo la captura (terminadas: {count})",

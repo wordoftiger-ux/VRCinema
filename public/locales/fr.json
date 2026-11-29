@@ -1840,6 +1840,8 @@
   "errors.capture_unknown_source": "Cette fenêtre ou cet appareil n’est plus dans la liste. Actualisez la liste et choisissez-le de nouveau.",
   "errors.capture_preview_failed": "Pas d’aperçu : {detail}",
   "errors.capture_unavailable": "La capture n’est pas disponible ici.",
+  "errors.cross_site_refused": "Refusé : cette modification ne vient pas de la page du programme lui-même.",
+  "errors.host_not_allowed": "Cette adresse ne mène pas à ce programme. Ouvrez-le à l’adresse qu’affiche le programme.",
   "log.capture_start": "Capture #{id} démarrée ({kind}, {fps} i/s, {height}p)",
   "log.capture_added": "Capture #{id} ajoutée à la file d’attente ({kind})",
   "log.capture_stopped": "Capture arrêtée par le propriétaire (terminées : {count})",

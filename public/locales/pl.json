@@ -1859,6 +1859,8 @@
   "errors.capture_unknown_source": "Tego okna lub urządzenia nie ma już na liście. Odśwież listę i wybierz je ponownie.",
   "errors.capture_preview_failed": "Brak podglądu: {detail}",
   "errors.capture_unavailable": "Przechwytywanie nie jest tu dostępne.",
+  "errors.cross_site_refused": "Odrzucono: ta zmiana nie przyszła ze strony samego programu.",
+  "errors.host_not_allowed": "Ten adres nie prowadzi do tego programu. Otwórz go pod adresem, który pokazuje program.",
   "log.capture_start": "Przechwytywanie #{id} rozpoczęte ({kind}, {fps} kl./s, {height}p)",
   "log.capture_added": "Przechwytywanie #{id} dodane do kolejki ({kind})",
   "log.capture_stopped": "Przechwytywanie zatrzymane przez właściciela (zakończone: {count})",

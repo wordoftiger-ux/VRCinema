@@ -1764,6 +1764,8 @@
   "errors.capture_unknown_source": "API error (app window): the chosen window or device is not in the last list.",
   "errors.capture_preview_failed": "API error (app window): no preview frame; {detail} is ffmpeg's error without window titles or device names.",
   "errors.capture_unavailable": "API error (app window): this server has no capture.",
+  "errors.cross_site_refused": "API error (panel or app window notice). A change of the owner's settings or queue did not come from the program's own page (another web page tried it, CSRF protection).",
+  "errors.host_not_allowed": "API error (any page). The browser reached the program under a host name it does not know (for example a rebound DNS name); the program can only be opened at its own addresses.",
   "log.capture_start": "Log entry: a capture starts airing; {kind} is capture.kind_*; {fps} and {height} numbers. Never names the window or the device.",
   "log.capture_added": "Log entry: the owner added a capture to the queue; {kind} is capture.kind_*.",
   "log.capture_stopped": "Log entry: the owner pressed Stop; {count} is how many captures ended.",

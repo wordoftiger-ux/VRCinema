@@ -1,4 +1,5 @@
-//! Admin sessions: stateless signed cookie (port of `src/http/auth.ts`).
+//! Admin sessions: a random cookie token looked up in a store kept in memory (a logout, a new
+//! password or a restart of the program ends it), and the remote panel's password.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -13,7 +14,14 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 pub const SESSION_COOKIE: &str = "vrcinema_session";
-pub const SESSION_TTL_MS: u64 = 30 * 24 * 3600 * 1000;
+/// A remote session ends after this long without a request...
+pub const REMOTE_IDLE_MS: u64 = 12 * 3600 * 1000;
+/// ...and this long after its login in any case.
+pub const REMOTE_MAX_MS: u64 = 7 * 24 * 3600 * 1000;
+/// The cookie's own lifetime (the store decides; a window session ends with the program).
+pub const COOKIE_MAX_AGE_S: u64 = REMOTE_MAX_MS / 1000;
+/// Sessions kept at once; the least recently used goes first above this.
+pub const MAX_SESSIONS: usize = 256;
 
 fn sign(payload: &str, secret: &str) -> String {
     // HMAC accepts keys of any length, so this cannot fail; an empty MAC just never verifies.
@@ -35,18 +43,7 @@ pub(crate) fn safe_equal(a: &str, b: &str) -> bool {
         == 0
 }
 
-/// Token sesji: "<wygaśnięcie ms>.<HMAC>". Bez stanu po stronie serwera.
-pub fn create_session_token(secret: &str, ttl_ms: u64, now_ms: u64) -> String {
-    let expires = now_ms.saturating_add(ttl_ms).to_string();
-    format!("{expires}.{}", sign(&expires, secret))
-}
-
-/// Either kind of session counts (`/api/admin/*`).
-pub fn verify_session_token(token: Option<&str>, secret: &str, now_ms: u64) -> bool {
-    session_kind(token, secret, now_ms).is_some()
-}
-
-/// Rodzaj sesji zapisany w podpisanym tokenie.
+/// The kind of a session: the remote panel (password) or the program's window (its key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     Remote,
@@ -63,14 +60,14 @@ pub enum AdminAuth {
         remote_enabled: bool,
         password_hash: Option<String>,
         /// Raised whenever the remote panel is switched on again; part of the key remote
-        /// sessions are signed with (see [`remote_session_secret`]).
+        /// sessions are bound to (see [`remote_session_secret`]).
         session_epoch: u64,
     },
 }
 
-/// Key for remote-session tokens in the app: derived from the session secret, the current
-/// password hash and the epoch, so a new password or switching the panel on again ends every
-/// remote session issued before. Window sessions keep using the plain session secret.
+/// The key a remote session is bound to in the app: derived from the session secret, the
+/// current password hash and the epoch, so a new password or switching the panel on again ends
+/// every remote session issued before.
 pub fn remote_session_secret(
     session_secret: &str,
     password_hash: Option<&str>,
@@ -78,6 +75,129 @@ pub fn remote_session_secret(
 ) -> String {
     let hash = password_hash.map_or_else(|| "-".to_string(), |h| format!("+{h}"));
     sign(&format!("remote-session.{epoch}.{hash}"), session_secret)
+}
+
+struct Session {
+    kind: SessionKind,
+    created_ms: u64,
+    last_ms: u64,
+    /// Remote: a hash of the key in effect at the login ([`remote_session_secret`]); the
+    /// session counts only while that key is still the one in effect.
+    bound: String,
+}
+
+impl Session {
+    fn alive(&self, now_ms: u64) -> bool {
+        match self.kind {
+            // Ends with the program (the store is never saved); the window gets a new key at
+            // every opening.
+            SessionKind::Desktop => true,
+            SessionKind::Remote => {
+                now_ms.saturating_sub(self.last_ms) < REMOTE_IDLE_MS
+                    && now_ms.saturating_sub(self.created_ms) < REMOTE_MAX_MS
+            }
+        }
+    }
+}
+
+/// The sessions of this run, by a hash of their token (the token itself is not kept).
+#[derive(Default)]
+pub struct SessionStore {
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore").finish_non_exhaustive()
+    }
+}
+
+fn token_id(token: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
+}
+
+fn bound_id(key: &str) -> String {
+    token_id(&format!("bound.{key}"))
+}
+
+impl SessionStore {
+    /// A new session of `kind`; `remote_key`: the key in effect (only a remote session is bound
+    /// to it). Returns the cookie's token.
+    pub fn issue(&self, kind: SessionKind, remote_key: &str, now_ms: u64) -> String {
+        let token = random_key();
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.retain(|_, s| s.alive(now_ms));
+        while sessions.len() >= MAX_SESSIONS {
+            let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.last_ms)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            sessions.remove(&oldest);
+        }
+        let bound = match kind {
+            SessionKind::Remote => bound_id(remote_key),
+            SessionKind::Desktop => String::new(),
+        };
+        sessions.insert(
+            token_id(&token),
+            Session {
+                kind,
+                created_ms: now_ms,
+                last_ms: now_ms,
+                bound,
+            },
+        );
+        token
+    }
+
+    /// The kind of the live session of `token`; a remote one only while `remote_key` is still
+    /// the key it was issued under. The request counts as activity.
+    pub fn check(&self, token: Option<&str>, remote_key: &str, now_ms: u64) -> Option<SessionKind> {
+        let token = token.filter(|t| !t.is_empty())?;
+        let id = token_id(token);
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = sessions.get_mut(&id)?;
+        let valid = session.alive(now_ms)
+            && (session.kind == SessionKind::Desktop
+                || safe_equal(&session.bound, &bound_id(remote_key)));
+        if !valid {
+            sessions.remove(&id);
+            return None;
+        }
+        session.last_ms = now_ms;
+        Some(session.kind)
+    }
+
+    /// Ends the session of `token` (logout).
+    pub fn revoke(&self, token: &str) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&token_id(token));
+    }
+
+    /// Ends every remote session (the window's stay).
+    pub fn revoke_remote(&self) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, s| s.kind == SessionKind::Desktop);
+    }
+
+    /// Sessions kept now (tests).
+    pub fn len(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Jednorazowy klucz otwierający sesję okna.
@@ -138,38 +258,6 @@ pub fn verify_password(p: &str, phc: &str) -> bool {
             .verify_password(p.as_bytes(), &parsed)
             .is_ok()
     })
-}
-
-/// Token sesji okna: "<wygaśnięcie ms>.d.<HMAC>"; HMAC obejmuje wygaśnięcie i rodzaj.
-pub fn create_desktop_session_token(secret: &str, ttl_ms: u64, now_ms: u64) -> String {
-    let expires = now_ms.saturating_add(ttl_ms).to_string();
-    let mac = sign(&format!("{expires}.d"), secret);
-    format!("{expires}.d.{mac}")
-}
-
-pub fn session_kind(token: Option<&str>, secret: &str, now_ms: u64) -> Option<SessionKind> {
-    let token = token.filter(|t| !t.is_empty())?;
-    let parts: Vec<&str> = token.split('.').collect();
-    let (kind, expires, mac) = match parts.as_slice() {
-        [expires, "d", mac] => (SessionKind::Desktop, *expires, *mac),
-        // Stage-1 format; like the TS split, anything after the MAC is ignored.
-        [expires, mac, ..] => (SessionKind::Remote, *expires, *mac),
-        _ => return None,
-    };
-    if expires.is_empty() || mac.is_empty() || !expires.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let signed = match kind {
-        SessionKind::Desktop => format!("{expires}.d"),
-        SessionKind::Remote => expires.to_string(),
-    };
-    if !safe_equal(mac, &sign(&signed, secret)) {
-        return None;
-    }
-    expires
-        .parse::<f64>()
-        .is_ok_and(|e| e > now_ms as f64)
-        .then_some(kind)
 }
 
 pub fn check_password(input: Option<&str>, expected: &str) -> bool {

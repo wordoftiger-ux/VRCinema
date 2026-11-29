@@ -25,9 +25,18 @@ use crate::rules::validate_meta;
 use crate::uploads::{HARD_MAX_MB, Refusal, SNIFF_BYTES, probe_file, sniff, title_from_name};
 
 /// Each piece of the body must come within this time.
-const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(15);
 /// The whole body.
 const BODY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// After [`SLOW_GRACE`] the file must have come at least this fast on average, or the upload
+/// ends: one of the few upload places cannot be held by a trickle of bytes.
+pub(super) const MIN_BYTES_PER_S: u64 = 32 * 1024;
+const SLOW_GRACE: Duration = Duration::from_secs(30);
+
+/// Whether `received` bytes in `elapsed` is too slow to keep an upload place.
+pub(super) fn too_slow(received: u64, elapsed: Duration) -> bool {
+    elapsed > SLOW_GRACE && (received as f64) < MIN_BYTES_PER_S as f64 * elapsed.as_secs_f64()
+}
 
 pub(super) fn router() -> Router<AppState> {
     Router::new().route(
@@ -147,7 +156,8 @@ async fn upload(
     let mut file = tokio::fs::File::create_new(slot.part())
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let deadline = tokio::time::Instant::now() + BODY_TIMEOUT;
+    let started = tokio::time::Instant::now();
+    let deadline = started + BODY_TIMEOUT;
     let mut stream = body.into_data_stream();
     let mut received: u64 = 0;
     let mut head: Vec<u8> = Vec::with_capacity(SNIFF_BYTES);
@@ -161,6 +171,9 @@ async fn upload(
             Ok(Some(Ok(chunk))) => chunk,
         };
         received += chunk.len() as u64;
+        if too_slow(received, started.elapsed()) {
+            return Err(failed());
+        }
         if received > max {
             return Err(too_big(max_mb));
         }

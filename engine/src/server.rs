@@ -740,7 +740,8 @@ pub async fn run(
             crate::addons::ReqwestAddonHttp::new()?,
         ))))
         .with_torrents(torrents)
-        .with_ctl_token(&ctl_token);
+        .with_ctl_token(&ctl_token)
+        .with_bound_port(listener.local_addr()?.port());
         if let Some(configure) = configure_state {
             state = configure(state);
         }
@@ -789,12 +790,10 @@ pub async fn run(
         let updater =
             update_ytdlp.then(|| spawn_updater(config.ytdlp_path.clone(), Arc::clone(&shared_log)));
 
-        let serve = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        );
-        let result = tokio::select! {
-            r = serve => r.map_err(anyhow::Error::from),
+        let serve =
+            crate::http::serve::serve(listener, router, crate::http::serve::ServeLimits::default());
+        let result: anyhow::Result<()> = tokio::select! {
+            () = serve => Ok(()),
             () = &mut shutdown => Ok(()),
         };
 

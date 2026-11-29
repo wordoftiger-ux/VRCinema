@@ -1802,6 +1802,8 @@
   "errors.capture_unknown_source": "このウィンドウまたはデバイスはもう一覧にありません。一覧を更新して選び直してください。",
   "errors.capture_preview_failed": "プレビューを取得できません：{detail}",
   "errors.capture_unavailable": "ここではキャプチャを利用できません。",
+  "errors.cross_site_refused": "拒否しました：この変更はプログラム自身のページから送られたものではありません。",
+  "errors.host_not_allowed": "このアドレスはこのプログラムにつながっていません。プログラムに表示されるアドレスで開いてください。",
   "log.capture_start": "キャプチャ#{id}を開始しました（{kind}、{fps} fps、{height}p）",
   "log.capture_added": "キャプチャ#{id}をキューに追加しました（{kind}）",
   "log.capture_stopped": "オーナーがキャプチャを停止しました（終了：{count}件）",

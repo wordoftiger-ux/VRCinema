@@ -832,6 +832,19 @@ impl AppCore {
         self.live_settings
             .cloudflare_from_loopback_only
             .set(settings.tunnel_enabled);
+        // The names a request may give as its `Host` (DNS rebinding): the manual address, the
+        // permanent link's and the tunnel's (also while it reconnects).
+        let kept = lock(&self.tunnel_address).clone().map(|k| k.url);
+        let hosts = [
+            Some(settings.public_url.as_str()),
+            settings.named_tunnel_hostname.as_deref(),
+            kept.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(crate::http::host_of)
+        .collect();
+        self.live_settings.extra_hosts.set(hosts);
         if let Some(live) = self.live() {
             live.state.set_admin_auth(admin_auth(&settings));
         }
@@ -1110,6 +1123,18 @@ impl AppCore {
     }
 
     // ---------- Settings → About: the system info, the data folder and the log ----------
+
+    /// The newest log lines for a remote panel: the data folder and the user's profile folder
+    /// are not shown (the window reads the log as it is).
+    pub(crate) fn remote_log_tail(&self, lang: crate::i18n::Lang) -> Vec<String> {
+        let home = self.home.to_string_lossy();
+        let profile = crate::diagnostics::profile_dir();
+        self.log
+            .tail(lang)
+            .iter()
+            .map(|line| crate::redact::redact_local_paths(line, &home, profile.as_deref()))
+            .collect()
+    }
 
     /// The log file the program writes now.
     pub(crate) fn log_file(&self) -> PathBuf {

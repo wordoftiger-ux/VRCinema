@@ -415,6 +415,16 @@ impl RateLimiter {
         true
     }
 
+    /// Takes back the newest attempt of `key` (one registered before it was known to count).
+    pub fn unhit(&mut self, key: &str) {
+        if let Some(times) = self.hits.get_mut(key) {
+            times.pop();
+            if times.is_empty() {
+                self.hits.remove(key);
+            }
+        }
+    }
+
     /// Number of attempts in the current window, without registering a new one.
     pub fn peek(&self, key: &str) -> usize {
         let now = (self.clock)();

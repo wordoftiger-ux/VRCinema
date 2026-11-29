@@ -96,7 +96,8 @@ async fn only_the_window_from_this_computer_may_capture() {
                 c.cookie(&s.desktop).json(window_capture()),
             )
             .await;
-            assert_eq!(res.status, StatusCode::FORBIDDEN, "{url}");
+            // Not a window session at all from there.
+            assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{url}");
         }
     }
     assert!(

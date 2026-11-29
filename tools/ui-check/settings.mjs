@@ -781,7 +781,8 @@ try {
     await page.$eval(sw('Trust Cloudflare headers'), (e) => Boolean(e.closest('.row2')?.querySelector('.window-only-hint'))),
     'and says so under its title',
   );
-  check(await page.$eval('input[aria-label="Public address of the channel"]', (e) => !e.disabled), 'the manual address still works remotely');
+  // The manual address is drawn on the stream and given to viewers: window only too (audit L10).
+  check(await page.$eval('input[aria-label="Public address of the channel"]', (e) => e.disabled), 'remote: the manual address stays in the window');
   await scenario({ tunnel: 'online' });
   await goto(page, 'tools');
   await page.waitForFunction(() => document.querySelectorAll('#view .kv.tool button:not([disabled])').length === 4);

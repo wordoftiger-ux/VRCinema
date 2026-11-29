@@ -18,9 +18,9 @@ use tokio::sync::{mpsc, watch};
 use tower::ServiceExt;
 
 use super::auth::{
-    AdminAuth, DesktopKey, SESSION_TTL_MS, SessionKind, check_password,
-    create_desktop_session_token, create_session_token, hash_password, parse_cookies,
-    remote_session_secret, session_cookie, session_kind, verify_password, verify_session_token,
+    AdminAuth, DesktopKey, MAX_SESSIONS, REMOTE_IDLE_MS, REMOTE_MAX_MS, SessionKind, SessionStore,
+    check_password, hash_password, parse_cookies, remote_session_secret, session_cookie,
+    verify_password,
 };
 use super::client_ip::{Trust, get_client_ip, is_https};
 use super::{AppState, DesktopSession, HttpConfig, build_router, request_lang};
@@ -42,6 +42,7 @@ mod capture;
 mod ctl;
 mod lists;
 mod nick_pin;
+mod security;
 mod skip_vote;
 mod torrent;
 mod uploads;
@@ -182,6 +183,9 @@ struct Call {
     ip: String,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    /// Sends the interface's write header (`x-vrcinema`) on a write, like `api.js` (off: a
+    /// request of another page, the CSRF tests).
+    marked: bool,
 }
 
 fn call(method: &'static str, url: &str) -> Call {
@@ -191,6 +195,7 @@ fn call(method: &'static str, url: &str) -> Call {
         ip: "127.0.0.1".to_string(),
         headers: Vec::new(),
         body: None,
+        marked: true,
     }
 }
 
@@ -217,6 +222,11 @@ impl Call {
     fn raw(mut self, content_type: &str, body: &[u8]) -> Self {
         self.body = Some(body.to_vec());
         self.header("content-type", content_type)
+    }
+    /// Without the interface's write header.
+    fn unmarked(mut self) -> Self {
+        self.marked = false;
+        self
     }
 }
 
@@ -416,6 +426,9 @@ impl Harness {
 
 async fn send_to(router: Router, c: Call) -> Resp {
     let mut builder = Request::builder().method(c.method).uri(&c.url);
+    if c.marked && c.method != "GET" && !c.headers.iter().any(|(k, _)| k == "x-vrcinema") {
+        builder = builder.header("x-vrcinema", "1");
+    }
     for (k, v) in &c.headers {
         builder = builder.header(k.as_str(), v.as_str());
     }
@@ -1197,7 +1210,7 @@ async fn login_sets_an_httponly_cookie_that_opens_the_panel() {
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Lax"));
     assert!(set_cookie.contains("Path=/"));
-    assert!(set_cookie.contains("Max-Age=2592000"));
+    assert!(set_cookie.contains("Max-Age=604800"));
     assert!(!set_cookie.contains("Secure"));
     let cookie = set_cookie.split(';').next().unwrap();
     let panel = h.send(get("/api/admin/channels/main").cookie(cookie)).await;
@@ -1875,8 +1888,7 @@ async fn lists_the_root_folder_and_a_subfolder() {
 #[tokio::test]
 async fn library_is_disabled_without_media_dirs() {
     let h = Harness::new();
-    let cookie = h.login().await;
-    // Rebuild the app without a library.
+    // Rebuild the app without a library (its own sessions: the login is through it).
     let state = AppState::new(
         config(),
         MAIN_CHANNEL_ID,
@@ -1891,6 +1903,12 @@ async fn library_is_disabled_without_media_dirs() {
     )
     .unwrap();
     let router = build_router(state);
+    let login = send_to(
+        router.clone(),
+        call("POST", "/api/admin/login").json(json!({"password": "tajne"})),
+    )
+    .await;
+    let cookie = cookie_of(&login);
     let ask = |method: &'static str, url: &'static str, body: Option<Value>| {
         let router = router.clone();
         let cookie = cookie.clone();
@@ -2082,7 +2100,8 @@ async fn serves_the_request_page_and_the_panel() {
     let admin = h.send(get("/admin")).await;
     assert_eq!(admin.status, StatusCode::OK);
     assert_eq!(admin.header("content-type"), "text/html; charset=utf-8");
-    assert_eq!(admin.header("cache-control"), "public, max-age=0");
+    // The owner's page is never stored (it may open with a session).
+    assert_eq!(admin.header("cache-control"), "no-store");
     assert_eq!(
         admin.body,
         std::fs::read(repo_public_dir().join("app.html")).unwrap()
@@ -2231,32 +2250,72 @@ fn https_directly_or_through_a_trusted_proxy() {
 // ---------- sesje ----------
 
 #[test]
-fn token_is_valid_until_expiry_and_resists_forgery() {
-    let t = create_session_token("sekret", 1000, 0);
-    assert!(verify_session_token(Some(&t), "sekret", 999));
-    assert!(!verify_session_token(Some(&t), "sekret", 1001));
-    assert!(!verify_session_token(Some(&t), "inny", 0));
-    let forged = t.replacen("1000", "99999", 1);
-    assert!(!verify_session_token(Some(&forged), "sekret", 0));
-    assert!(!verify_session_token(Some(""), "sekret", 0));
-    assert!(!verify_session_token(None, "sekret", 0));
-    assert!(!verify_session_token(Some("nodot"), "sekret", 0));
-    assert!(!verify_session_token(Some("12.a b"), "sekret", 0));
+fn stored_sessions_are_random_and_end_by_idle_age_key_and_revoke() {
+    let store = SessionStore::default();
+    let t = store.issue(SessionKind::Remote, "k1", 0);
+    assert_eq!(t.len(), 43);
+    assert!(
+        t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    );
+    assert_ne!(t, store.issue(SessionKind::Remote, "k1", 0));
+    assert_eq!(store.check(Some(&t), "k1", 1), Some(SessionKind::Remote));
+    assert_eq!(store.check(Some("forged"), "k1", 1), None);
+    assert_eq!(store.check(Some(""), "k1", 1), None);
+    assert_eq!(store.check(None, "k1", 1), None);
+    // Use keeps it alive; a whole idle period ends it.
+    let mut now = 1;
+    for _ in 0..3 {
+        now += REMOTE_IDLE_MS - 1;
+        assert_eq!(store.check(Some(&t), "k1", now), Some(SessionKind::Remote));
+    }
+    assert_eq!(store.check(Some(&t), "k1", now + REMOTE_IDLE_MS), None);
+    // In use or not, it ends at its maximum age.
+    let t = store.issue(SessionKind::Remote, "k1", 0);
+    let mut now = 0;
+    while now + REMOTE_IDLE_MS / 2 < REMOTE_MAX_MS {
+        now += REMOTE_IDLE_MS / 2;
+        assert_eq!(store.check(Some(&t), "k1", now), Some(SessionKind::Remote));
+    }
+    assert_eq!(store.check(Some(&t), "k1", REMOTE_MAX_MS), None);
+    // Another key (a new password) ends a remote session, never a window one.
+    let remote = store.issue(SessionKind::Remote, "k1", 0);
+    let window = store.issue(SessionKind::Desktop, "", 0);
+    assert_eq!(store.check(Some(&remote), "k2", 1), None);
+    assert_eq!(
+        store.check(Some(&remote), "k1", 2),
+        None,
+        "removed for good"
+    );
+    assert_eq!(
+        store.check(Some(&window), "k2", REMOTE_MAX_MS * 10),
+        Some(SessionKind::Desktop)
+    );
+    // Logout, and the end of every remote session.
+    let remote = store.issue(SessionKind::Remote, "k1", 0);
+    store.revoke_remote();
+    assert_eq!(store.check(Some(&remote), "k1", 1), None);
+    assert_eq!(
+        store.check(Some(&window), "k1", 1),
+        Some(SessionKind::Desktop)
+    );
+    store.revoke(&window);
+    assert_eq!(store.check(Some(&window), "k1", 1), None);
 }
 
 #[test]
-fn token_format_is_expiry_dot_base64url_hmac() {
-    let t = create_session_token("sekret", SESSION_TTL_MS, 5);
-    let (expires, mac) = t.split_once('.').unwrap();
-    assert_eq!(expires, (SESSION_TTL_MS + 5).to_string());
-    assert_eq!(mac.len(), 43);
-    assert!(
-        mac.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+fn the_session_store_keeps_a_bounded_number() {
+    let store = SessionStore::default();
+    let first = store.issue(SessionKind::Remote, "k", 0);
+    for n in 1..=MAX_SESSIONS as u64 {
+        store.issue(SessionKind::Remote, "k", n);
+    }
+    assert_eq!(store.len(), MAX_SESSIONS);
+    assert_eq!(
+        store.check(Some(&first), "k", 1_000),
+        None,
+        "the oldest went first"
     );
-    // HMAC-SHA256("sekret", "<expires>"), computed with Node's crypto:
-    // createHmac('sha256','sekret').update('2592000005').digest('base64url')
-    assert_eq!(mac, "5uxwXSC8dIePno8eQ19WXuet2X-gFKy1OnNErVapnFE");
 }
 
 #[test]
@@ -2297,34 +2356,6 @@ fn remote_on(password: &str) -> AdminAuth {
         password_hash: Some(hash_password(password)),
         session_epoch: 0,
     }
-}
-
-#[test]
-fn session_kinds_are_signed_into_the_token() {
-    let now = 1_000;
-    let remote = create_session_token(SECRET, 5_000, now);
-    let desktop = create_desktop_session_token(SECRET, 5_000, now);
-    assert!(desktop.contains(".d."));
-    assert_eq!(
-        session_kind(Some(&remote), SECRET, now),
-        Some(SessionKind::Remote)
-    );
-    assert_eq!(
-        session_kind(Some(&desktop), SECRET, now),
-        Some(SessionKind::Desktop)
-    );
-    assert!(verify_session_token(Some(&desktop), SECRET, now));
-    // Expired, wrong secret.
-    assert_eq!(session_kind(Some(&desktop), SECRET, now + 5_000), None);
-    assert_eq!(session_kind(Some(&desktop), "inny", now), None);
-    // A remote MAC cannot be relabelled as a desktop session, nor the other way round.
-    let (expires, mac) = remote.split_once('.').unwrap();
-    let relabelled = format!("{expires}.d.{mac}");
-    assert_eq!(session_kind(Some(&relabelled), SECRET, now), None);
-    let dmac = desktop.rsplit('.').next().unwrap();
-    let stripped = format!("{expires}.{dmac}");
-    assert_eq!(session_kind(Some(&stripped), SECRET, now), None);
-    assert_eq!(session_kind(Some("5000.d"), SECRET, now), None);
 }
 
 #[test]
@@ -2455,7 +2486,7 @@ async fn headless_server_has_no_wizard_page() {
 }
 
 #[tokio::test]
-async fn window_login_cookie_is_secure_behind_a_trusted_https_proxy() {
+async fn the_window_never_signs_in_through_a_proxy() {
     let (key, first) = DesktopKey::generate();
     let k = Arc::new(key);
     let mut cfg = config();
@@ -2465,7 +2496,7 @@ async fn window_login_cookie_is_secure_behind_a_trusted_https_proxy() {
         .send(get(&format!("/desktop-login?key={first}")).header("x-forwarded-proto", "https"))
         .await;
     assert_eq!(res.status, StatusCode::FOUND);
-    assert!(res.header("set-cookie").ends_with("; Secure"));
+    assert_eq!(res.header("set-cookie"), "");
 }
 
 #[tokio::test]
@@ -2545,20 +2576,12 @@ async fn enabled_remote_panel_checks_the_argon2_hash_and_keeps_the_limiter() {
     let ok = login("9.9.9.9", json!("sekret")).await;
     assert_eq!(ok.status, StatusCode::OK);
     let cookie = cookie_of(&ok);
-    let now = crate::db::now_ms() as u64;
-    let AdminAuth::App { password_hash, .. } = a.state.admin_auth() else {
-        panic!("app mode");
-    };
-    // Signed with the key derived from the password hash, not with the plain secret.
-    let remote_key = remote_session_secret(SECRET, password_hash.as_deref(), 0);
-    assert_eq!(
-        session_kind(cookie.strip_prefix("vrcinema_session="), &remote_key, now),
-        Some(SessionKind::Remote)
-    );
-    assert_eq!(
-        session_kind(cookie.strip_prefix("vrcinema_session="), SECRET, now),
-        None
-    );
+    // A remote session, kept on the server (opens the panel, never the window's routes).
+    let panel =
+        a.h.send(get("/api/admin/library").ip("9.9.9.9").cookie(&cookie))
+            .await;
+    assert_eq!(panel.status, StatusCode::OK);
+    assert_eq!(a.state.sessions.len(), 1);
     for p in [json!("zle"), json!(5), json!(null), json!("tajne")] {
         let res = login("9.9.9.9", p).await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED);
@@ -2658,18 +2681,60 @@ fn remote_session_key_depends_on_secret_hash_and_epoch() {
 }
 
 #[tokio::test]
-async fn headless_remote_tokens_stay_signed_with_the_session_secret() {
+async fn logout_ends_the_session_on_the_server() {
     let h = Harness::new();
     let cookie = h.login().await;
-    let now = crate::db::now_ms() as u64;
+    let ok = h.send(get("/api/admin/library").cookie(&cookie)).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    let out = h
+        .send(
+            call("POST", "/api/admin/logout")
+                .header("x-vrcinema", "1")
+                .cookie(&cookie),
+        )
+        .await;
+    assert_eq!(out.status, StatusCode::OK);
+    assert!(out.header("set-cookie").contains("Max-Age=0"));
+    // The copied cookie no longer opens anything.
+    let after = h.send(get("/api/admin/library").cookie(&cookie)).await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_window_session_counts_only_from_this_computer_directly() {
+    let (a, key) = app_harness(remote_off());
+    let cookie = window_cookie(&a, &key).await;
+    let library = |c: Call| a.h.send(c.cookie(&cookie));
     assert_eq!(
-        session_kind(
-            cookie.strip_prefix("vrcinema_session="),
-            &"s".repeat(64),
-            now
-        ),
-        Some(SessionKind::Remote)
+        library(get("/api/admin/library")).await.status,
+        StatusCode::OK
     );
+    // The same cookie from the home network, or passed on by the tunnel or a proxy.
+    for c in [
+        get("/api/admin/library").ip("192.168.1.20"),
+        get("/api/admin/library").header("cf-connecting-ip", "1.2.3.4"),
+        get("/api/admin/library").header("x-forwarded-for", "1.2.3.4"),
+    ] {
+        assert_eq!(library(c).await.status, StatusCode::UNAUTHORIZED);
+    }
+    // Still the window's from here.
+    assert_eq!(
+        library(get("/api/admin/library")).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn the_window_key_works_only_from_this_computer() {
+    let (a, key) = app_harness(remote_off());
+    let res =
+        a.h.send(get(&format!("/desktop-login?key={key}")).ip("192.168.1.20"))
+            .await;
+    assert_eq!(res.status, StatusCode::FOUND);
+    assert_eq!(res.header("set-cookie"), "");
+    // Not used up: the window itself can still sign in with it.
+    let cookie = window_cookie(&a, &key).await;
+    assert!(cookie.starts_with("vrcinema_session="));
 }
 
 #[tokio::test]

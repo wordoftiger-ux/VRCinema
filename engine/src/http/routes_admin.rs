@@ -134,7 +134,7 @@ pub(super) async fn require_admin(
     req: Request,
     next: Next,
 ) -> Response {
-    if !state.is_admin(req.headers()) && !state.ctl_authorized(&req) {
+    if !state.is_admin(&req) && !state.ctl_authorized(&req) {
         return axum::response::IntoResponse::into_response(ApiError::coded(
             StatusCode::UNAUTHORIZED,
             "login_required",
@@ -199,10 +199,10 @@ async fn panel(
     State(state): State<AppState>,
     ctx: Ctx,
     ReqLang(lang): ReqLang,
-    headers: axum::http::HeaderMap,
+    session: super::Session,
 ) -> ApiResult {
     // The drive's free space is shown in the window only.
-    let window = state.is_window(&headers);
+    let window = session.is_window();
     let id = state.channel_id;
     let (playing, queue, pending, history) = state.with_db(|c| {
         let q = QueueRepo::new(c);
@@ -925,8 +925,8 @@ async fn qr(State(state): State<AppState>) -> ApiResult {
     super::request_qr_response(&state.live.public_url.get())
 }
 
-async fn get_settings(State(state): State<AppState>, headers: axum::http::HeaderMap) -> ApiResult {
-    let window = state.is_window(&headers);
+async fn get_settings(State(state): State<AppState>, session: super::Session) -> ApiResult {
+    let window = session.is_window();
     let mut body = json!(state.settings()?);
     // What the "add popular sites" button of the settings puts in a list.
     body["popularDomains"] = json!(crate::rules::POPULAR_DOMAINS);
@@ -950,10 +950,10 @@ fn add_torrent_dir_info(state: &AppState, body: &mut serde_json::Value, window: 
 
 async fn put_settings(
     State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
+    session: super::Session,
     JsonBody(body): JsonBody,
 ) -> ApiResult {
-    let window = state.is_window(&headers);
+    let window = session.is_window();
     let body = if body.is_null() { json!({}) } else { body };
     // The download folder is a path on the window's computer: not from a remote panel.
     if !window && body.get("torrentDir").is_some() {

@@ -40,12 +40,12 @@ const MIN_PASSWORD_CHARS: usize = 8;
 /// The settings a remote session may change (spec section 2). An allowlist: anything else —
 /// the port, the home network access, the password, the remote panel and the trust in
 /// Cloudflare's headers (they decide who can reach the panel at all and who a request comes
-/// from), read-only and unknown fields, and any field added later — stays with the window
+/// from), the manual public address (the stream's slates, its QR code and the links viewers
+/// are given), read-only and unknown fields, and any field added later — stays with the window
 /// until it is added here.
-const REMOTE_SETTINGS: [&str; 12] = [
+const REMOTE_SETTINGS: [&str; 11] = [
     "language",
     "autostart",
-    "publicUrl",
     "videoEncoder",
     "vaapiDevice",
     "ytdlpCookies",
@@ -196,11 +196,12 @@ async fn info(
     State(state): State<AppState>,
     ctx: Ctx,
     ReqLang(lang): ReqLang,
-    headers: axum::http::HeaderMap,
+    session: super::Session,
 ) -> ApiResult {
     let core = state.desktop()?;
     // The captures of this computer: the window's own session only (never a remote panel).
-    let capture = (state.session(&headers) == Some(SessionKind::Desktop))
+    let capture = session
+        .is_window()
         .then(|| super::routes_capture::capture_info(&state))
         .flatten();
     let s = core.settings();
@@ -623,9 +624,18 @@ async fn pick_cookies(State(state): State<AppState>) -> ApiResult {
     })))
 }
 
-async fn log(State(state): State<AppState>, ReqLang(lang): ReqLang) -> ApiResult {
+/// The newest log lines; a remote panel gets them without the local folders' paths.
+async fn log(
+    State(state): State<AppState>,
+    PanelSession(kind): PanelSession,
+    ReqLang(lang): ReqLang,
+) -> ApiResult {
     let core = state.desktop()?;
-    Ok(json_ok(&json!({ "lines": core.log.tail(lang) })))
+    let lines = match kind {
+        SessionKind::Desktop => core.log.tail(lang),
+        SessionKind::Remote => core.remote_log_tail(lang),
+    };
+    Ok(json_ok(&json!({ "lines": lines })))
 }
 
 /// The project's repository (the manual, the issues, the list of licences).

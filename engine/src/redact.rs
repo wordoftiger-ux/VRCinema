@@ -66,6 +66,29 @@ pub fn redact_report(text: &str, secrets: &ReportSecrets) -> String {
     redact_words(&out, is_token, "<token>")
 }
 
+/// How the data folder is written in a log a remote panel reads.
+pub const DATA_MARK: &str = "<data>";
+
+/// `text` (a log line) as a remote panel may read it: the data folder as [`DATA_MARK`] and the
+/// user's profile folder (it holds the Windows user name) as [`PROFILE_MARK`], written with
+/// either kind of slash; the window reads the log as it is.
+pub fn redact_local_paths(text: &str, data_dir: &str, profile: Option<&str>) -> String {
+    let mut out = text.to_string();
+    let folders = [(Some(data_dir), DATA_MARK), (profile, PROFILE_MARK)];
+    for (folder, mark) in folders {
+        let Some(folder) = folder.map(|f| f.trim_end_matches(['\\', '/'])) else {
+            continue;
+        };
+        if folder.len() < 4 {
+            continue;
+        }
+        for spelled in [folder.replace('/', "\\"), folder.replace('\\', "/")] {
+            out = replace_ignoring_case(&out, &spelled, mark);
+        }
+    }
+    out
+}
+
 /// `text` with every `needle` (ASCII case ignored) replaced by `with`.
 fn replace_ignoring_case(text: &str, needle: &str, with: &str) -> String {
     let lower = text.to_ascii_lowercase();
@@ -227,6 +250,25 @@ mod tests {
 
     /// What ffprobe wrote for the owner's video #128 (the IP and tokens made up).
     const FFPROBE_403: &str = "https://rr7---sn-u2oxu-2v1r.googlevideo.com/videoplayback?expire=1792700650&ei=abc&ip=188.47.115.50&id=o-AI6Ze&itag=137&source=youtube&requiressl=yes&mime=video%2Fmp4&c=TVHTML5&sefc=1&n=J45Mrnz&sparams=expire%2Cei%2Cip&lsig=APaTxxMwRAIgDBnV&sig=AE0s2JYwRgIhAKX5%3D: Server returned 403 Forbidden (access denied)";
+
+    #[test]
+    fn a_remote_log_line_names_neither_the_data_folder_nor_the_profile() {
+        let line = r"Control file C:\Users\Ola\AppData\Local\VRCinema\ctl.json not written; cookies c:/users/ola/Desktop/c.txt";
+        let r = redact_local_paths(
+            line,
+            r"C:\Users\Ola\AppData\Local\VRCinema",
+            Some(r"C:\Users\Ola\"),
+        );
+        assert_eq!(
+            r,
+            format!(
+                r"Control file <data>\ctl.json not written; cookies {PROFILE_MARK}/Desktop/c.txt"
+            )
+        );
+        assert!(!r.to_ascii_lowercase().contains("ola"), "{r}");
+        // Without a profile, and with folders too short to be one.
+        assert_eq!(redact_local_paths("a /x b", "/x", None), "a /x b");
+    }
 
     #[test]
     fn a_signed_youtube_address_keeps_only_its_host_and_first_segment() {

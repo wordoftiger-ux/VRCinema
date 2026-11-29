@@ -214,7 +214,11 @@ impl App {
         body: Option<Value>,
     ) -> (StatusCode, Value) {
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
-        let mut req = self.http.request(method, self.url(path));
+        // Like the interface (`api.js`): the owner's writes carry the write header.
+        let mut req = self
+            .http
+            .request(method, self.url(path))
+            .header("x-vrcinema", "1");
         if let Some(c) = cookie {
             req = req.header("cookie", c);
         }
@@ -442,7 +446,6 @@ async fn a_remote_session_manages_the_program_but_not_the_window_only_parts() {
     for patch in [
         json!({"language": "en"}),
         json!({"autostart": true}),
-        json!({"publicUrl": "https://tv.example.com"}),
         json!({"videoEncoder": "libx264"}),
         json!({"ytdlpCookies": null}),
         json!({"pixeldrainApiKey": null}),
@@ -473,6 +476,8 @@ async fn a_remote_session_manages_the_program_but_not_the_window_only_parts() {
         json!({"namedTunnelHostname": "kanal.example.com"}),
         // Final wave I2: trusting Cloudflare's headers decides who a request comes from.
         json!({"trustCloudflare": true}),
+        // The manual address: the stream's slates, its QR code and the viewers' links.
+        json!({"publicUrl": "https://tv.example.com"}),
         json!({"jakiesNowePole": 1}),
     ] {
         let before = app.saved();

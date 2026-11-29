@@ -36,6 +36,22 @@ pub fn get_client_ip(headers: &HeaderMap, remote_address: &str, trust: Trust) ->
         .to_string()
 }
 
+/// The key a client address counts under in every per-address limit, vote and "mine": an IPv4
+/// address as it is (also written IPv4-mapped), an IPv6 address as its /64 network (one home or
+/// server line holds a whole /64, so a single person could otherwise use a fresh address for
+/// every request). Anything that is not an address stays as it is.
+pub fn limit_key(ip: &str) -> String {
+    let bare = ip.trim().trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>().map(|a| a.to_canonical()) {
+        Ok(std::net::IpAddr::V4(v4)) => v4.to_string(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            std::net::Ipv6Addr::from(bits).to_string()
+        }
+        Err(_) => ip.to_string(),
+    }
+}
+
 /// Czy żądanie przyszło przez HTTPS (bezpośrednio albo przez zaufane proxy/Cloudflare).
 pub fn is_https(headers: &HeaderMap, encrypted: bool, trusted: bool) -> bool {
     if encrypted {

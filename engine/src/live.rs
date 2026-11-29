@@ -47,6 +47,9 @@ pub struct LiveSettings {
     /// Links in the API; in the app the tunnel's address while it is enabled (the slates get a
     /// new address through `SlateSwapper`).
     pub public_url: LiveValue<String>,
+    /// Host names a request's `Host` may name besides `public_url`'s and this computer's (the
+    /// app: the manual address, the permanent link's, the tunnel's kept one), lower case.
+    pub extra_hosts: LiveValue<Vec<String>>,
     /// Encoder of the next clip.
     pub encoder: LiveValue<VideoEncoder>,
     pub ytdlp_cookies: LiveValue<Option<PathBuf>>,
@@ -68,6 +71,7 @@ impl LiveSettings {
             trust_cloudflare: LiveValue::new(config.trust_cloudflare),
             cloudflare_from_loopback_only: LiveValue::new(false),
             public_url: LiveValue::new(config.public_url.clone()),
+            extra_hosts: LiveValue::new(Vec::new()),
             encoder: LiveValue::new(config.video_encoder),
             ytdlp_cookies: LiveValue::new(config.ytdlp_cookies.clone()),
             pixeldrain_api_key: LiveValue::new(config.pixeldrain_api_key.clone()),

@@ -76,6 +76,16 @@
 // sessionViaTunnel, publicUrl, tunnelEnabled, tunnel, channelRunning, channelError}; scenario `headless`: no window — the window routes answer 403 like for a remote session, window false; `tickerSlow`, `encoder`), GET/PUT /api/desktop/config (validated like the engine; a new port or lanAccess answers restarted: true), tools (GET /api/desktop/tools, POST install|update|repair then GET progress; scenario `toolsMissing`), POST encoder/detect, pick-cookies (scenario `pickCookies`), GET log, GET update (scenario `updateOffer` {version, notes}, `toolsFail`, `infoFail`: the info route answers 500), POST update/apply, POST restart; GET/PUT /api/admin/channels/main/settings (validated like the engine: ticker messages <= 10 x <= 200 chars, intervals 60/120/300/600; the Advanced keys too), GET/DELETE /api/admin/channels/main/journal and GET …/journal/export (scenario `journal`), `alarms` {black, silence} in the info and the environment, GET /api/admin/nicks and POST nicks/{skeleton}/release, devices/block, devices/unblock.
 
 import { createServer } from 'node:http';
+
+/** The same as `CONTENT_SECURITY_POLICY` and the other headers of `engine/src/http/guard.rs`. */
+export const SECURITY_HEADERS = {
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data: blob:; "
+    + "media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'; "
+    + "frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+};
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1362,6 +1372,9 @@ torrent`, torrent: true });
   }
 
   const server = createServer(async (req, res) => {
+    // The engine's security headers (engine/src/http/guard.rs), so the pages are checked
+    // under the same Content-Security-Policy.
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const path = url.pathname;
     if (path === '/') return serveFile(res, 'index.html');

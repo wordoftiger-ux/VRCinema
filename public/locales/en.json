@@ -1821,6 +1821,8 @@
   "errors.capture_unknown_source": "This window or device is not in the list any more. Refresh the list and pick it again.",
   "errors.capture_preview_failed": "No preview: {detail}",
   "errors.capture_unavailable": "Capturing is not available here.",
+  "errors.cross_site_refused": "Refused: this change did not come from the program's own page.",
+  "errors.host_not_allowed": "This address does not lead to this program. Open it at the address the program shows.",
   "log.capture_start": "Capture #{id} started ({kind}, {fps} fps, {height}p)",
   "log.capture_added": "Capture #{id} added to the queue ({kind})",
   "log.capture_stopped": "Capture stopped by the owner ({count} ended)",
