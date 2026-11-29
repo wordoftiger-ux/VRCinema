@@ -12,7 +12,7 @@ export function safePicture(url) {
   const host = u.hostname.toLowerCase();
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   if (!host.includes('.') || host.startsWith('[') || /^[0-9.]+$/.test(host)) return null;
-  if (/.(local|lan|home|internal|localhost)$/.test(host)) return null;
+  if (/\.(local|lan|home|internal|localhost|home\.arpa)$/.test(host)) return null;
   return u.href;
 }
 

@@ -58,6 +58,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/admin/channels/main/restart", post(restart))
         .route("/api/admin/channels/main/stats", get(stats))
         .route("/api/admin/qr", get(qr))
+        .route("/api/admin/login/reset", post(login_reset))
         .route("/api/admin/environment", get(environment))
         .route("/api/admin/channels/main/play-now", post(play_now))
         .route(
@@ -72,6 +73,13 @@ pub(super) fn router() -> Router<AppState> {
             "/api/admin/channels/main/journal/export",
             get(journal_export),
         )
+}
+
+/// Ends the pause of logins from new addresses after many failed attempts (`vrcinema ctl
+/// login reset`: a server without a window has no other way; the window has its own route).
+async fn login_reset(State(state): State<AppState>) -> ApiResult {
+    state.reset_login_ceiling();
+    Ok(json_ok(&json!({ "ok": true })))
 }
 
 /// Rows of the broadcast journal shown in Settings → Advanced at most.

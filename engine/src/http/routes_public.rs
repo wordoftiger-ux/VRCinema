@@ -410,7 +410,7 @@ async fn post_title_request(state: AppState, ctx: Ctx, body: Value) -> ApiResult
     let (type_, id) = routes_addons::title_ref(body.get("title").unwrap_or(&Value::Null))?;
     let viewer = admit_viewer_request(&state, &settings, &body, &ctx.ip)?;
     let (stored, poster) = {
-        let Some(_slot) = state.viewer_fetch_slot() else {
+        let Some(_slot) = state.viewer_fetch_slot().await else {
             return Err(viewer_fetch_api_error(Msg::error("server_busy")));
         };
         routes_addons::stored_title(&state, type_, id).await?

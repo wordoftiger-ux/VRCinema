@@ -102,6 +102,74 @@ async fn forwarded_addresses_count_only_from_this_computer() {
     assert!(res.header("set-cookie").contains("Secure"));
 }
 
+/// `TRUSTED_PROXIES`: a reverse proxy in its own container (Docker) is believed too, any other
+/// peer still is not.
+#[tokio::test]
+async fn forwarded_addresses_count_from_a_configured_proxy() {
+    let mut cfg = config();
+    cfg.trust_proxy = true;
+    cfg.trusted_proxies = crate::config::parse_proxy_list("172.31.250.2, fd00:1::/64").unwrap();
+    let h = Harness::with_config(cfg);
+    // Five failures of one viewer through the proxy do not lock out another one.
+    for _ in 0..5 {
+        let c = call("POST", "/api/admin/login")
+            .ip("172.31.250.2")
+            .header("x-forwarded-for", "9.9.9.1");
+        assert_eq!(login_from(&h, c, "zle").await, StatusCode::UNAUTHORIZED);
+    }
+    let res = h
+        .send(
+            call("POST", "/api/admin/login")
+                .ip("172.31.250.2")
+                .header("x-forwarded-for", "9.9.9.2")
+                .header("x-forwarded-proto", "https")
+                .json(json!({ "password": "tajne" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.header("set-cookie").contains("Secure"));
+    // A network entry counts as well.
+    let res = h
+        .send(
+            call("POST", "/api/admin/login")
+                .ip("fd00:1::7")
+                .header("x-forwarded-proto", "https")
+                .json(json!({ "password": "tajne" })),
+        )
+        .await;
+    assert!(res.header("set-cookie").contains("Secure"));
+    // Another container of the network is not the proxy.
+    let res = h
+        .send(
+            call("POST", "/api/admin/login")
+                .ip("172.31.250.3")
+                .header("x-forwarded-proto", "https")
+                .json(json!({ "password": "tajne" })),
+        )
+        .await;
+    assert!(!res.header("set-cookie").contains("Secure"));
+}
+
+#[test]
+fn trusted_proxy_lists_parse() {
+    use crate::config::{ProxyNet, parse_proxy_list};
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+    let nets = parse_proxy_list("10.0.0.0/8;192.168.1.5 ::ffff:172.16.0.1").unwrap();
+    assert_eq!(nets.len(), 3);
+    assert!(nets[0].contains(ip("10.200.1.1")) && !nets[0].contains(ip("11.0.0.1")));
+    assert!(nets[1].contains(ip("::ffff:192.168.1.5")));
+    assert!(!nets[1].contains(ip("192.168.1.6")));
+    assert!(nets[2].contains(ip("172.16.0.1")));
+    assert!(
+        ProxyNet::parse("0.0.0.0/0")
+            .unwrap()
+            .contains(ip("8.8.8.8"))
+    );
+    assert_eq!(parse_proxy_list("").unwrap(), vec![]);
+    assert_eq!(parse_proxy_list("10.0.0.0/33"), Err("10.0.0.0/33".into()));
+    assert_eq!(parse_proxy_list("1.2.3.4, caddy"), Err("caddy".into()));
+}
+
 /// Wrong passwords from `n` fresh addresses (10.0.n.1).
 async fn fail_from_many(h: &Harness, n: u32) {
     for k in 0..n {
@@ -305,12 +373,12 @@ fn a_trickle_of_bytes_loses_its_upload_place() {
     use crate::http::routes_uploads::{MIN_BYTES_PER_S, too_slow};
     use std::time::Duration;
     assert!(
-        !too_slow(0, Duration::from_secs(29)),
+        !too_slow(0, Duration::from_secs(59)),
         "a grace period first"
     );
-    assert!(too_slow(1024, Duration::from_secs(31)));
-    assert!(!too_slow(MIN_BYTES_PER_S * 40, Duration::from_secs(40)));
-    assert!(too_slow(MIN_BYTES_PER_S * 40 - 1, Duration::from_secs(40)));
+    assert!(too_slow(1024, Duration::from_secs(61)));
+    assert!(!too_slow(MIN_BYTES_PER_S * 70, Duration::from_secs(70)));
+    assert!(too_slow(MIN_BYTES_PER_S * 70 - 1, Duration::from_secs(70)));
 }
 
 #[tokio::test]
@@ -365,4 +433,26 @@ async fn the_window_can_end_the_pause_of_remote_logins() {
     assert!(!state.login_paused());
     let c = call("POST", "/api/admin/login").ip("10.9.9.9");
     assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+}
+
+/// A viewer's request waits a moment for one of the extractor places instead of being told
+/// at once that the server is busy (a list of links may hold them briefly).
+#[tokio::test]
+async fn a_viewer_fetch_waits_for_a_free_place() {
+    let mut captured = None;
+    let _h = Harness::with_state(config(), |s| {
+        captured = Some(s.clone());
+        s
+    });
+    let state = captured.unwrap();
+    let mut held = Vec::new();
+    for _ in 0..crate::http::VIEWER_FETCHES {
+        held.push(state.viewer_fetch_slot().await.unwrap());
+    }
+    let freed = held.pop().unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(freed);
+    });
+    assert!(state.viewer_fetch_slot().await.is_some());
 }

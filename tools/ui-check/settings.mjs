@@ -567,11 +567,13 @@ try {
   await page.click('[data-address="public"] button');
   check((await page.evaluate(() => navigator.clipboard.readText())) === publicPanel, 'Copy puts the public address of the panel on the clipboard');
   await waitFor(async () => (await page.$('[data-address="home"]')) === null, 'no home network address while the page is not open to the home network');
+  check((await page.$('[data-lan-unencrypted]')) === null, 'no plain-HTTP warning without a home network address');
   await page.evaluate(async () => (await import('/static/app/views/settings/common.js')).saveConfig({ lanAccess: true }));
   await waitFor(async () => (await page.$('[data-address="home"] .field-value')) !== null, 'the home network address is shown');
   check((await text(page, '[data-address="home"] .field-value')) === `http://192.168.1.20:${port}/admin`, 'it is http://<ip>:<port>/admin', await text(page, '[data-address="home"] .field-value'));
   await page.click('[data-address="home"] button');
   check((await page.evaluate(() => navigator.clipboard.readText())) === `http://192.168.1.20:${port}/admin`, 'Copy puts the home network address on the clipboard');
+  check((await text(page, '[data-lan-unencrypted]')).includes('plain HTTP'), 'the home network address comes with the plain-HTTP warning');
   await page.evaluate(async () => (await import('/static/app/views/settings/common.js')).saveConfig({ lanAccess: false }));
   m = await mark();
   await page.click(remoteSwitch);

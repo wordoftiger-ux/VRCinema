@@ -153,6 +153,15 @@ async fn a_wrong_or_stale_control_file_and_the_password() {
     let (code, out, err) = ctl(&with_password, &["status", "--json"]).await;
     assert_eq!(code, 0, "{err}");
     assert_eq!(json_of(&out)["status"], "idle");
+    // A write without a body (DELETE) carries the write marker: not refused as cross-site.
+    let (_, out, err) = ctl(&with_password, &["queue", "remove", "999", "--json"]).await;
+    assert!(
+        !out.contains("cross_site_refused") && !err.contains("cross_site_refused"),
+        "{out}{err}"
+    );
+    // The login pause of a server without a window ends through ctl.
+    let (code, _, err) = ctl(&with_password, &["login", "reset"]).await;
+    assert_eq!(code, 0, "{err}");
     let wrong = env(
         root.path(),
         &[("ADMIN_PASSWORD", "zle-haslo"), ("PORT", port)],

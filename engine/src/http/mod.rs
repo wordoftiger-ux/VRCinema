@@ -86,6 +86,7 @@ pub(crate) fn direct_from_this_computer(
 }
 const BODY_LIMIT: usize = 16 * 1024;
 
+pub(crate) use guard::WRITE_HEADER;
 pub use guard::host_of;
 
 pub type LogFn = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -98,6 +99,8 @@ pub struct HttpConfig {
     pub public_url: String,
     pub trust_cloudflare: bool,
     pub trust_proxy: bool,
+    /// Proxy peers trusted besides this computer (`TRUSTED_PROXIES`).
+    pub trusted_proxies: Vec<crate::config::ProxyNet>,
     /// The app's language: of answers to requests that name none they can be read in.
     pub language: Lang,
 }
@@ -110,6 +113,7 @@ impl From<&crate::config::AppConfig> for HttpConfig {
             public_url: c.public_url.clone(),
             trust_cloudflare: c.trust_cloudflare,
             trust_proxy: c.trust_proxy,
+            trusted_proxies: c.trusted_proxies.clone(),
             language: c.language,
         }
     }
@@ -135,6 +139,9 @@ const CATALOG_LIMIT: u32 = 30;
 /// Extractor runs (yt-dlp, ffprobe, addon lookups) viewers' requests start at once, all
 /// viewers together.
 pub(crate) const VIEWER_FETCHES: usize = 4;
+/// How long a viewer's request waits for one of the [`VIEWER_FETCHES`] places before it is
+/// told the server is busy.
+pub(crate) const VIEWER_FETCH_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -340,9 +347,16 @@ impl AppState {
         self
     }
 
-    /// A place for one extractor run a viewer started; `None`: [`VIEWER_FETCHES`] run already.
-    pub(crate) fn viewer_fetch_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        Arc::clone(&self.viewer_fetches).try_acquire_owned().ok()
+    /// A place for one extractor run a viewer started. Waits up to [`VIEWER_FETCH_WAIT`] for
+    /// one (a list or another viewer may hold them for a moment); `None`: still all busy.
+    pub(crate) async fn viewer_fetch_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        tokio::time::timeout(
+            VIEWER_FETCH_WAIT,
+            Arc::clone(&self.viewer_fetches).acquire_owned(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
     }
 
     /// Reads a viewer's link (`max_entries`: a list's cap, `None`: a single request) in one
@@ -354,7 +368,7 @@ impl AppState {
         max_entries: Option<usize>,
         ip: &str,
     ) -> Result<crate::resolver::MediaMeta, Msg> {
-        let Some(_slot) = self.viewer_fetch_slot() else {
+        let Some(_slot) = self.viewer_fetch_slot().await else {
             return Err(Msg::error("server_busy"));
         };
         let fetched = match max_entries {
@@ -625,6 +639,14 @@ impl AppState {
         self.live.language.get()
     }
 
+    /// The app keeps one session store for the whole run, so the window (and remote sessions)
+    /// stay logged in when the server restarts inside the app (LAN switch, Restart, tools).
+    /// Call after [`Self::with_admin_auth`]: a key change there revokes on the store in place.
+    pub(crate) fn with_sessions(mut self, sessions: Arc<SessionStore>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
     pub fn desktop_key(&self) -> &Arc<DesktopKey> {
         &self.desktop_key
     }
@@ -765,10 +787,20 @@ impl AppState {
                 .is_some_and(|v| !v.trim().is_empty())
     }
 
-    /// The forwarding headers of a proxy count (`TRUST_PROXY`, Cloudflare): only from a
-    /// loopback peer.
+    /// The forwarding headers of a proxy count (`TRUST_PROXY`, Cloudflare): Cloudflare's only
+    /// from a loopback peer, a proxy's from loopback or one of `TRUSTED_PROXIES`.
     fn trusted(&self, peer: &str) -> bool {
-        self.trusts_cloudflare(peer) || (self.config.trust_proxy && is_loopback(peer))
+        self.trusts_cloudflare(peer) || self.trusts_proxy(peer)
+    }
+
+    /// `TRUST_PROXY` is set and `peer` is this computer or a configured proxy address (a
+    /// reverse proxy in its own container, as in `deploy/docker-compose.yml`).
+    fn trusts_proxy(&self, peer: &str) -> bool {
+        self.config.trust_proxy
+            && (is_loopback(peer)
+                || peer
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| self.config.trusted_proxies.iter().any(|n| n.contains(ip))))
     }
 
     /// Key remote-session tokens are signed with: the session secret in `.env` mode; in the app
@@ -1350,10 +1382,9 @@ impl FromRequestParts<AppState> for Ctx {
             .get::<ConnectInfo<std::net::SocketAddr>>()
             .map(|c| c.0.ip().to_string())
             .unwrap_or_default();
-        let cfg = &state.config;
         let trust = Trust {
             cloudflare: state.trusts_cloudflare(&remote),
-            proxy: cfg.trust_proxy && is_loopback(&remote),
+            proxy: state.trusts_proxy(&remote),
         };
         // Every per-address limit, vote and "mine" counts an IPv6 client by its /64.
         let ip = limit_key(&get_client_ip(&parts.headers, &remote, trust));

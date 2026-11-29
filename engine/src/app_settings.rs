@@ -334,6 +334,7 @@ pub fn app_config(settings: &AppSettings, home: &Path) -> AppConfig {
         vaapi_device: settings.effective_vaapi_device(),
         trust_cloudflare: settings.trust_cloudflare,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         ytdlp_cookies: settings.ytdlp_cookies.clone(),
         pixeldrain_api_key: settings
             .pixeldrain_api_key

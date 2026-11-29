@@ -924,6 +924,47 @@ async fn a_password_opens_the_remote_panel_and_a_new_one_ends_old_remote_session
     app.stop().await;
 }
 
+/// A server restart inside the app (LAN switch, Restart, after a tools install) keeps the
+/// window logged in, and remote sessions too; they still end on a new password.
+#[tokio::test]
+async fn an_in_app_restart_keeps_the_window_and_remote_sessions() {
+    let app = App::start().await;
+    let window = app.window_cookie().await;
+    let (status, _) = app
+        .put_config(
+            &window,
+            json!({"remoteAdmin": true, "password": "haslo-zdalne-1"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, remote) = app.remote_login("haslo-zdalne-1").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let starts = app.engine().server_starts();
+    app.engine().core.restart_server().await.unwrap();
+    assert_eq!(app.engine().server_starts(), starts + 1);
+
+    app.get("/api/desktop/info", &window).await;
+    let (status, _) = app
+        .call("GET", "/api/admin/channels/main", Some(&remote), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "remote session kept");
+    // A remote session still may not use the window-only routes.
+    let (status, _) = app
+        .call("GET", "/api/desktop/info", Some(&remote), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A new password after the restart still ends it.
+    app.put_config(&window, json!({"password": "haslo-zdalne-2"}))
+        .await;
+    let (status, _) = app
+        .call("GET", "/api/admin/channels/main", Some(&remote), None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    app.get("/api/desktop/info", &window).await;
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn wizard_complete_is_saved() {
     let app = App::start().await;

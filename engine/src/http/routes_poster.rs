@@ -6,10 +6,11 @@
 //! [`MAX_BYTES`], keeps them for [`KEEP`], and is limited per client address.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -26,6 +27,8 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(10 * 60);
 /// Pictures kept at once.
 const MAX_CACHED: usize = 48;
+/// Bytes of all kept pictures together (the oldest go first).
+const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 /// Addresses remembered as served to viewers.
 const MAX_ALLOWED: usize = 2048;
 /// Fetches running at once.
@@ -37,7 +40,7 @@ const PER_MINUTE: u32 = 120;
 
 struct Picture {
     kind: &'static str,
-    bytes: Arc<Vec<u8>>,
+    bytes: Bytes,
     at: Instant,
 }
 
@@ -88,18 +91,21 @@ impl PosterProxy {
             .contains(url)
     }
 
-    fn cached(&self, url: &str) -> Option<(&'static str, Arc<Vec<u8>>)> {
+    fn cached(&self, url: &str) -> Option<(&'static str, Bytes)> {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache
             .get(url)
             .filter(|p| p.at.elapsed() < KEEP)
-            .map(|p| (p.kind, Arc::clone(&p.bytes)))
+            .map(|p| (p.kind, p.bytes.clone()))
     }
 
-    fn keep(&self, url: &str, kind: &'static str, bytes: Arc<Vec<u8>>) {
+    fn keep(&self, url: &str, kind: &'static str, bytes: Bytes) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|_, p| p.at.elapsed() < KEEP);
-        while cache.len() >= MAX_CACHED {
+        let total = |c: &HashMap<String, Picture>| c.values().map(|p| p.bytes.len()).sum::<usize>();
+        while !cache.is_empty()
+            && (cache.len() >= MAX_CACHED || total(&cache) + bytes.len() > MAX_CACHED_BYTES)
+        {
             let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, p)| p.at)
@@ -185,7 +191,7 @@ async fn poster(State(state): State<AppState>, ctx: Ctx, Query(q): Query<PosterQ
             };
             let fetched = fetch(&state, &q.u).await;
             if let Some((kind, bytes)) = &fetched {
-                proxy.keep(&q.u, kind, Arc::clone(bytes));
+                proxy.keep(&q.u, kind, bytes.clone());
             }
             fetched
         }
@@ -198,13 +204,13 @@ async fn poster(State(state): State<AppState>, ctx: Ctx, Query(q): Query<PosterQ
             (header::CONTENT_TYPE, kind),
             (header::CACHE_CONTROL, "public, max-age=300"),
         ],
-        bytes.as_ref().clone(),
+        bytes,
     )
         .into_response()
 }
 
 /// Fetches `url` from the address the egress check accepted.
-async fn fetch(state: &AppState, url: &str) -> Option<(&'static str, Arc<Vec<u8>>)> {
+async fn fetch(state: &AppState, url: &str) -> Option<(&'static str, Bytes)> {
     let parsed = url::Url::parse(url).ok()?;
     let host_text = parsed.host_str()?.to_string();
     let port = parsed.port_or_known_default()?;
@@ -237,7 +243,7 @@ async fn fetch(state: &AppState, url: &str) -> Option<(&'static str, Arc<Vec<u8>
     if bytes.is_empty() {
         return None;
     }
-    Some((kind, Arc::new(bytes)))
+    Some((kind, Bytes::from(bytes)))
 }
 
 /// The page address of a picture a viewer may see: a picture of a big video site's own
@@ -271,5 +277,18 @@ mod tests {
         );
         assert!(p.is_allowed("https://a.example/p.jpg?x=1&y=2"));
         assert!(!p.is_allowed("https://b.example/p.jpg"));
+    }
+
+    #[test]
+    fn the_cache_keeps_at_most_its_byte_budget() {
+        let p = PosterProxy::default();
+        let picture = Bytes::from(vec![0u8; MAX_BYTES]);
+        for n in 0..12 {
+            p.keep(&format!("https://a.example/{n}.jpg"), "image/jpeg", picture.clone());
+        }
+        let kept = p.cache.lock().unwrap();
+        assert!(kept.values().map(|p| p.bytes.len()).sum::<usize>() <= MAX_CACHED_BYTES);
+        assert!(kept.contains_key("https://a.example/11.jpg"), "the newest stays");
+        assert!(!kept.contains_key("https://a.example/0.jpg"), "the oldest went first");
     }
 }

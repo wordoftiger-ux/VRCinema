@@ -1,5 +1,8 @@
 # Uruchomienie na VPS: w katalogu deploy utwórz plik .env z ADMIN_PASSWORD, SESSION_SECRET i DOMAIN,
 # skieruj domenę na adres serwera, potem: docker compose up -d
+# Caddy działa we własnym kontenerze pod stałym adresem (PROXY_IP w sieci PROXY_SUBNET); aplikacja
+# wierzy nagłówkom X-Forwarded-* tylko z tego adresu (TRUSTED_PROXIES), więc każdy widz liczy się
+# pod swoim adresem. Gdy podsieć koliduje z inną siecią na serwerze, ustaw w .env obie zmienne.
 services:
   app:
     build: ..
@@ -9,10 +12,13 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?ustaw SESSION_SECRET}
       PUBLIC_URL: https://${DOMAIN:?ustaw DOMAIN}
       TRUST_PROXY: "true"
+      TRUSTED_PROXIES: ${PROXY_IP:-172.31.250.2}
       VIDEO_ENCODER: ${VIDEO_ENCODER:-libx264}
       PIXELDRAIN_API_KEY: ${PIXELDRAIN_API_KEY:-}
     volumes:
       - channel-data:/app/data
+    networks:
+      - edge
 
   caddy:
     image: caddy:2
@@ -27,6 +33,15 @@ services:
       - caddy-data:/data
     depends_on:
       - app
+    networks:
+      edge:
+        ipv4_address: ${PROXY_IP:-172.31.250.2}
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${PROXY_SUBNET:-172.31.250.0/24}
 
 volumes:
   channel-data:

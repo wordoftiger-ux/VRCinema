@@ -29,9 +29,10 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(15);
 /// The whole body.
 const BODY_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// After [`SLOW_GRACE`] the file must have come at least this fast on average, or the upload
-/// ends: one of the few upload places cannot be held by a trickle of bytes.
-pub(super) const MIN_BYTES_PER_S: u64 = 32 * 1024;
-const SLOW_GRACE: Duration = Duration::from_secs(30);
+/// ends: one of the few upload places cannot be held by a trickle of bytes. 8 KiB/s (about
+/// 64 kbit/s) after a minute still lets a phone on a weak mobile uplink finish.
+pub(super) const MIN_BYTES_PER_S: u64 = 8 * 1024;
+const SLOW_GRACE: Duration = Duration::from_secs(60);
 
 /// Whether `received` bytes in `elapsed` is too slow to keep an upload place.
 pub(super) fn too_slow(received: u64, elapsed: Duration) -> bool {

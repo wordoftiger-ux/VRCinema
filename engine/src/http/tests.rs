@@ -108,6 +108,7 @@ fn config() -> HttpConfig {
         public_url: String::new(),
         trust_cloudflare: false,
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         // The tests below read the Polish texts.
         language: Lang::Pl,
     }

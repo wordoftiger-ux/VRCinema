@@ -4,6 +4,60 @@ use std::path::{Path, PathBuf};
 
 use crate::i18n::{Lang, Msg};
 
+/// An address or network (`TRUSTED_PROXIES`) whose forwarding headers count with
+/// `TRUST_PROXY=true`, besides this computer (a reverse proxy in its own container).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyNet {
+    net: std::net::IpAddr,
+    prefix: u8,
+}
+
+impl ProxyNet {
+    /// `1.2.3.4`, `10.0.0.0/8`, `fd00::/8`; IPv4-mapped IPv6 counts as IPv4.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (addr, prefix) = match raw.split_once('/') {
+            Some((a, p)) => (a, Some(p.parse::<u8>().ok()?)),
+            None => (raw, None),
+        };
+        let addr = addr
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .ok()?
+            .to_canonical();
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        (prefix <= max).then_some(Self { net: addr, prefix })
+    }
+
+    pub fn contains(&self, ip: std::net::IpAddr) -> bool {
+        match (self.net, ip.to_canonical()) {
+            (std::net::IpAddr::V4(n), std::net::IpAddr::V4(a)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u32::from(n) & mask == u32::from(a) & mask
+            }
+            (std::net::IpAddr::V6(n), std::net::IpAddr::V6(a)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u128::from(n) & mask == u128::from(a) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `TRUSTED_PROXIES`: entries separated by commas, semicolons or spaces; `Err` names the first
+/// entry that is not an address or network.
+pub fn parse_proxy_list(raw: &str) -> Result<Vec<ProxyNet>, String> {
+    raw.split([',', ';', ' ', '\t'])
+        .filter(|e| !e.is_empty())
+        .map(|e| ProxyNet::parse(e).ok_or_else(|| e.to_string()))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoEncoder {
     Libx264,
@@ -63,6 +117,8 @@ pub struct AppConfig {
     pub vaapi_device: String,
     pub trust_cloudflare: bool,
     pub trust_proxy: bool,
+    /// `TRUSTED_PROXIES`: proxy peers trusted besides this computer (with `TRUST_PROXY`).
+    pub trusted_proxies: Vec<ProxyNet>,
     pub ytdlp_cookies: Option<PathBuf>,
     pub pixeldrain_api_key: Option<String>,
     pub media_dirs: Vec<PathBuf>,
@@ -201,6 +257,11 @@ pub fn load_config(
         None => random_secret()?,
     };
 
+    let trusted_proxies =
+        parse_proxy_list(trimmed(env, "TRUSTED_PROXIES").unwrap_or("")).map_err(|bad| {
+            ConfigError::Invalid(Msg::error("config_invalid_trusted_proxies").arg("value", bad))
+        })?;
+
     let tool_path = |key: &str, name: &str| -> PathBuf {
         trimmed(env, key)
             .map(PathBuf::from)
@@ -227,6 +288,7 @@ pub fn load_config(
             .to_string(),
         trust_cloudflare: flag(env, "TRUST_CLOUDFLARE"),
         trust_proxy: flag(env, "TRUST_PROXY"),
+        trusted_proxies,
         ytdlp_cookies: trimmed(env, "YTDLP_COOKIES").map(PathBuf::from),
         pixeldrain_api_key: trimmed(env, "PIXELDRAIN_API_KEY").map(str::to_string),
         media_dirs: env

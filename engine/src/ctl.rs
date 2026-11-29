@@ -151,6 +151,8 @@ pub enum Command {
     PlayNow(i64),
     SettingsGet(Option<String>),
     SettingsSet(String, Value),
+    /// Ends the pause of logins from new addresses (after many failed attempts).
+    LoginReset,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -284,6 +286,7 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Command), Failure> {
         ["queue", "remove", ..] => Command::QueueRemove(parse_id(need(2, "<id>")?)?),
         ["queue", "clear"] => Command::QueueClear,
         ["skip"] => Command::Skip,
+        ["login", "reset"] => Command::LoginReset,
         ["pause"] => Command::Pause,
         ["resume"] => Command::Resume,
         ["seek", ..] => {
@@ -311,7 +314,7 @@ pub fn parse_args(args: &[String]) -> Result<(Options, Command), Failure> {
         Command::Help => words.len(),
         Command::Status | Command::Skip | Command::Pause | Command::Resume => 1,
         Command::QueueList => words.len().min(2),
-        Command::QueueClear => 2,
+        Command::QueueClear | Command::LoginReset => 2,
         Command::QueueAdd(_) | Command::QueueRemove(_) => 3,
         Command::Seek(_) | Command::PlayNow(_) => 2,
         Command::SettingsGet(None) => words.len().min(2),
@@ -480,6 +483,7 @@ impl Client {
             Credential::Password(password) => {
                 let res = http
                     .post(format!("{}/api/admin/login", target.url))
+                    .header(crate::http::WRITE_HEADER, "1")
                     .header(crate::http::LANG_HEADER, lang.as_str())
                     .json(&json!({ "password": password }))
                     .send()
@@ -522,6 +526,7 @@ impl Client {
             .http
             .request(method, format!("{}{path}", self.url))
             .header(self.auth.0.clone(), &self.auth.1)
+            .header(crate::http::WRITE_HEADER, "1")
             .header(crate::http::LANG_HEADER, self.lang.as_str());
         if let Some(body) = body {
             req = req.json(&body);
@@ -606,6 +611,7 @@ async fn execute(client: &Client, command: &Command) -> Result<Value, Failure> {
         }
         Command::QueueClear => post("/api/admin/channels/main/clear", json!({})).await,
         Command::Skip => post("/api/admin/channels/main/skip", json!({})).await,
+        Command::LoginReset => post("/api/admin/login/reset", json!({})).await,
         Command::Pause => post("/api/admin/channels/main/pause", json!({})).await,
         Command::Resume => post("/api/admin/channels/main/resume", json!({})).await,
         Command::Seek(Seek::To(s)) => {
@@ -842,6 +848,8 @@ mod tests {
         assert_eq!(parse("queue remove #12"), Ok(Command::QueueRemove(12)));
         assert_eq!(parse("seek -10"), Ok(Command::Seek(Seek::By(-10.0))));
         assert_eq!(parse("play-now 3 --json"), Ok(Command::PlayNow(3)));
+        assert_eq!(parse("login reset"), Ok(Command::LoginReset));
+        assert_eq!(parse("login reset now"), Err(Exit::Usage));
         assert_eq!(
             parse("settings set oscEnabled true"),
             Ok(Command::SettingsSet("oscEnabled".into(), json!(true)))

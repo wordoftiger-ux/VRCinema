@@ -1,4 +1,6 @@
 # Caddy sam pobiera certyfikat HTTPS (Let's Encrypt) dla domeny z DOMAIN.
+# Caddy zastępuje nagłówek X-Forwarded-For adresem widza (nie wierzy temu, co przysłał klient),
+# a aplikacja wierzy mu tylko z adresu Caddy (TRUSTED_PROXIES w docker-compose.yml).
 {$DOMAIN} {
 	encode gzip
 	reverse_proxy app:8080

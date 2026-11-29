@@ -43,6 +43,7 @@ function Addresses() {
   return html`
     <${Row} title=${t('settings.remote.address')} hint=${rows.length ? t('settings.remote.address_hint') : t('settings.remote.address_none')} block>
       <div class="remote-addresses">${rows.map(([label, url]) => html`<${Address} key=${url} label=${label} url=${url} />`)}</div>
+      ${home.length ? html`<p class="set-sub" data-lan-unencrypted role="note">${t('settings.remote.lan_unencrypted')}</p>` : null}
     <//>`;
 }
 

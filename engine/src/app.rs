@@ -354,6 +354,9 @@ pub(crate) struct AppCore {
     api_http: reqwest::Client,
     pub(crate) tools: Arc<ToolsManager>,
     desktop_key: Arc<DesktopKey>,
+    /// The admin sessions of this run, handed to every server it starts: in-app restarts keep
+    /// the window and remote sessions; only a new run starts empty.
+    sessions: Arc<crate::http::auth::SessionStore>,
     settings: Mutex<AppSettings>,
     /// Serializes the routes that change settings (and the restart that may follow).
     settings_change: tokio::sync::Mutex<()>,
@@ -590,11 +593,13 @@ impl AppCore {
             let captured = Arc::clone(&captured);
             let auth = admin_auth(settings);
             let key = Arc::clone(&self.desktop_key);
+            let sessions = Arc::clone(&self.sessions);
             let core = Arc::downgrade(self);
             let viewers = Arc::clone(&self.viewers);
             Box::new(move |state: AppState| {
                 let state = state
                     .with_admin_auth(auth)
+                    .with_sessions(sessions)
                     .with_desktop_key(key)
                     .with_desktop(core)
                     .with_viewers(viewers);
@@ -1333,6 +1338,7 @@ impl AppEngine {
             api_http,
             tools,
             desktop_key: Arc::new(DesktopKey::generate().0),
+            sessions: Arc::default(),
             settings: Mutex::new(settings),
             settings_change: tokio::sync::Mutex::new(()),
             server: tokio::sync::Mutex::new(None),

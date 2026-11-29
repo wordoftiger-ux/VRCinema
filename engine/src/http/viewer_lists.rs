@@ -28,8 +28,9 @@ use crate::rules::{
     validate_meta,
 };
 
-/// Links read (name lookup + yt-dlp) at the same time.
-const CONCURRENT_FETCHES: usize = 4;
+/// Links of one list read (name lookup + yt-dlp) at the same time: half of the
+/// [`super::VIEWER_FETCHES`] places, so a long list leaves room for other viewers.
+const CONCURRENT_FETCHES: usize = 2;
 
 pub(super) fn public_router() -> Router<AppState> {
     Router::new().route("/api/channels/main/request-list", post(post_list))
