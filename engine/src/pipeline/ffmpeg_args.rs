@@ -537,6 +537,11 @@ pub struct ClipExtras {
     /// (`0:s:<n>`), laid over the converted picture once it is software frames at its output
     /// size; ignored when the video is copied or the picture is made from the sound.
     pub image_subtitle: Option<u32>,
+    /// The film's own text subtitles drawn live (`live_subs::SubtitleLayout::filter`: drawtext
+    /// re-reading text files in ffmpeg's working folder, the clip folder), where file
+    /// subtitles go; the progress is then reported more often (the text follows it).
+    /// Ignored when the video is copied.
+    pub text_overlay: Option<String>,
 }
 
 /// The overlay of picture subtitle stream `index` on the picture labelled `[v]`, its canvas
@@ -586,25 +591,6 @@ pub fn subtitles_filter(file: &str, start_at_s: f64) -> String {
     } else {
         format!("subtitles={file}")
     }
-}
-
-/// ffmpeg's arguments copying text subtitle stream `index` of `input` (the whole film, film
-/// times) into the ASS file `out`, burned in later with [`subtitles_filter`].
-pub fn subtitle_extract_args(input: &StreamInput, index: u32, out: &Path) -> Vec<OsString> {
-    let mut args = Vec::new();
-    push_all(
-        &mut args,
-        &["-hide_banner", "-loglevel", "error", "-nostdin", "-y"],
-    );
-    args.extend(input_options(input));
-    args.push("-i".into());
-    args.push((&input.url).into());
-    push_all(
-        &mut args,
-        &["-map", &format!("0:s:{index}"), "-c:s", "ass", "-f", "ass"],
-    );
-    args.push(out.as_os_str().to_owned());
-    args
 }
 
 pub fn segment_output_args(segment_seconds: u32, out_dir: &Path) -> Vec<OsString> {
@@ -681,6 +667,15 @@ fn build_clip_args_hdr(o: &ClipArgsOptions, x: &ClipExtras, detected: HdrPath) -
             "-nostats",
         ],
     );
+    if x.text_overlay.is_some() && o.mode == VideoMode::Transcode {
+        push_all(
+            &mut args,
+            &[
+                "-stats_period",
+                crate::pipeline::live_subs::run::PROGRESS_PERIOD_S,
+            ],
+        );
+    }
     let vaapi = o.mode == VideoMode::Transcode && o.encoder == VideoEncoder::H264Vaapi;
     if vaapi {
         // Also the device `hwupload` uploads to.
@@ -787,6 +782,9 @@ fn build_clip_args_hdr(o: &ClipArgsOptions, x: &ClipExtras, detected: HdrPath) -
             }
             if let Some((file, start_s)) = &x.subtitles {
                 filters.push(subtitles_filter(file, *start_s));
+            }
+            if let Some(text) = &x.text_overlay {
+                filters.push(text.clone());
             }
             if let Some(overlay) = &o.overlay {
                 filters.push(overlay.clone());
@@ -2070,24 +2068,36 @@ mod track_tests {
             "{vf}"
         );
         assert_eq!(after(&args, "-ss").as_deref(), Some("754.5"));
-        let extract = subtitle_extract_args(
-            &StreamInput {
-                url: "http://127.0.0.1:1/internal/torrent/x".into(),
-                headers: Vec::new(),
-                proxy: None,
-            },
-            2,
-            Path::new("/c/_subs/7-s2.ass"),
+    }
+
+    /// Live text subtitles: their drawtext filters where file subtitles go (before the ticker),
+    /// reading the text files of the clip folder every frame, and a faster progress report.
+    #[test]
+    fn ffmpeg_args_draw_live_text_subtitles_from_the_clip_folder() {
+        use crate::pipeline::live_subs::{BOTTOM_FILE, SubtitleLayout, TOP_FILE};
+        let mut o = film();
+        o.overlay = Some("drawbox=x=0".into());
+        let text = SubtitleLayout::new(1080, true).filter("../_fonts/arial-1.ttf");
+        let x = ClipExtras {
+            text_overlay: Some(text.clone()),
+            ..ClipExtras::default()
+        };
+        let args = build(&o, &x, HdrPath::Cpu);
+        let vf = after(&args, "-vf").unwrap();
+        assert!(
+            vf.contains(&format!("format=yuv420p,{text},drawbox=x=0")),
+            "{vf}"
         );
-        let extract: Vec<String> = extract
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(after(&extract, "-map").as_deref(), Some("0:s:2"));
-        assert_eq!(after(&extract, "-c:s").as_deref(), Some("ass"));
-        assert!(extract.contains(&"-reconnect".to_string()));
-        assert!(!extract.contains(&"-ss".to_string()));
-        assert_eq!(extract.last().unwrap(), "/c/_subs/7-s2.ass");
+        for file in [TOP_FILE, BOTTOM_FILE] {
+            assert!(
+                vf.contains(&format!("textfile={file}:reload=1:expansion=none")),
+                "{vf}"
+            );
+        }
+        assert_eq!(after(&args, "-stats_period").as_deref(), Some("0.25"));
+        // Without them, no extra report.
+        let plain = build(&o, &ClipExtras::default(), HdrPath::Cpu);
+        assert_eq!(after(&plain, "-stats_period"), None);
     }
 
     #[test]

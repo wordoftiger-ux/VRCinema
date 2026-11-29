@@ -152,9 +152,14 @@ fn char_em(c: char) -> f64 {
     }
 }
 
+/// Estimated width of `text` in ems (times the font size: its width in pixels).
+pub fn text_width_em(text: &str) -> f64 {
+    text.chars().map(char_em).sum::<f64>()
+}
+
 /// Estimated width of `text` drawn by the ticker in a 1080p frame.
 pub fn text_width_px(text: &str) -> f64 {
-    text.chars().map(char_em).sum::<f64>() * FONT_PX
+    text_width_em(text) * FONT_PX
 }
 
 /// `text` cut (with "…") to at most `max_px` wide.

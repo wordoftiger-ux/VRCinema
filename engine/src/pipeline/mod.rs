@@ -41,6 +41,7 @@ pub mod broadcaster;
 pub mod channel;
 pub mod clip_factory;
 pub mod ffmpeg_args;
+pub mod live_subs;
 pub mod loading;
 pub mod monitor;
 pub mod playlist;
