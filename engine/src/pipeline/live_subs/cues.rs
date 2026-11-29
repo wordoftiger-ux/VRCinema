@@ -256,8 +256,19 @@ pub fn clean_ass(text: &str) -> String {
     while let Some(c) = chars.next() {
         match c {
             '{' => {
-                let block: String = chars.by_ref().take_while(|&c| c != '}').collect();
-                if let Some(scale) = drawing_scale(&block) {
+                let rest: String = chars.clone().collect();
+                let Some(close) = rest.find('}') else {
+                    // No closing brace: no override block, the text as it is.
+                    if !drawing {
+                        out.push('{');
+                    }
+                    continue;
+                };
+                let block = &rest[..close];
+                for _ in 0..block.chars().count() + 1 {
+                    chars.next();
+                }
+                if let Some(scale) = drawing_scale(block) {
                     drawing = scale > 0;
                 }
             }

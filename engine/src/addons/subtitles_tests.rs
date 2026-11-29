@@ -15,11 +15,13 @@ struct FakeNet {
     answers: HashMap<String, Result<Value, AddonError>>,
     files: HashMap<String, Vec<u8>>,
     downloads: AtomicUsize,
+    asked: AtomicUsize,
 }
 
 #[async_trait]
 impl AddonHttp for FakeNet {
     async fn get_json(&self, url: &str, _timeout: Duration) -> Result<Value, AddonError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.answers
             .get(url)
             .cloned()
@@ -316,28 +318,40 @@ async fn subtitles_addon_download_is_https_only_capped_and_cached() {
     let client = AddonClient::new(Arc::clone(&net) as Arc<dyn AddonHttp>);
     let mut good = sub("a1", "pol", "");
     good.url = "https://dl.example/1.srt".into();
-    let path = ensure_file(&client, dir.path(), 7, &good).await.unwrap();
+    let path = ensure_file(&client, dir.path(), 7, &good, Ask::Now)
+        .await
+        .unwrap();
     assert_eq!(path, dir.path().join("7").join("a1.srt"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SRT);
     // Downloaded once: the second time it is the cached file.
-    ensure_file(&client, dir.path(), 7, &good).await.unwrap();
+    ensure_file(&client, dir.path(), 7, &good, Ask::Now)
+        .await
+        .unwrap();
     assert_eq!(net.downloads.load(Ordering::SeqCst), 1);
     assert_eq!(cached_file(dir.path(), 7, "a1"), Some(path));
     // Plain http is never fetched; an answer over 2 MB is refused.
     let mut http = sub("a2", "pol", "");
     http.url = "http://dl.example/1.srt".into();
-    assert!(ensure_file(&client, dir.path(), 7, &http).await.is_err());
+    assert!(
+        ensure_file(&client, dir.path(), 7, &http, Ask::Now)
+            .await
+            .is_err()
+    );
     assert_eq!(net.downloads.load(Ordering::SeqCst), 1);
     let mut big = sub("a3", "pol", "");
     big.url = "https://dl.example/big.srt".into();
     assert_eq!(
-        ensure_file(&client, dir.path(), 7, &big).await,
+        ensure_file(&client, dir.path(), 7, &big, Ask::Now).await,
         Err(AddonError::invalid())
     );
     // A key that is not a plain name is no file name.
     let mut odd = good.clone();
     odd.key = "../x".into();
-    assert!(ensure_file(&client, dir.path(), 7, &odd).await.is_err());
+    assert!(
+        ensure_file(&client, dir.path(), 7, &odd, Ask::Now)
+            .await
+            .is_err()
+    );
     assert!(!dir.path().join("7").join("a3.srt").exists());
 }
 
@@ -402,4 +416,154 @@ async fn subtitles_addon_download_goes_through_the_egress_guard() {
             .await
             .is_err()
     );
+}
+
+/// A database with one film (`tt1`) and one subtitle addon at `https://subs.example`.
+fn film_db() -> (Mutex<Connection>, i64) {
+    let conn = crate::db::open_database(Path::new(":memory:")).unwrap();
+    let item = crate::db::QueueRepo::new(&conn)
+        .add(&crate::db::NewItem {
+            channel_id: 1,
+            source_url: "https://a.example/Film.2020.mkv".into(),
+            title: "Film".into(),
+            duration_s: None,
+            is_live: false,
+            status: crate::db::ItemStatus::Queued,
+            added_by: crate::db::AddedBy::Admin,
+            requester_name: None,
+            requester_ip: None,
+            requester_key_hash: None,
+        })
+        .unwrap();
+    crate::db::queue::set_item_meta(&conn, item.id, "movie", "tt1").unwrap();
+    let manifest = serde_json::to_string(&subs_manifest("Subs")).unwrap();
+    crate::db::AddonRepo::new(&conn)
+        .add("https://subs.example/manifest.json", &manifest)
+        .unwrap();
+    (Mutex::new(conn), item.id)
+}
+
+fn film_list_url() -> String {
+    subtitles_url(
+        "https://subs.example/manifest.json",
+        "movie",
+        "tt1",
+        &SubtitleExtra {
+            filename: Some("Film.2020.mkv".into()),
+            video_size: None,
+        },
+    )
+}
+
+async fn list_film(client: &AddonClient, db: &Mutex<Connection>, id: i64, ask: Ask) -> bool {
+    let prefs = vec!["pl".to_string()];
+    list_for_item(
+        client,
+        db,
+        id,
+        "https://a.example/Film.2020.mkv",
+        "Film",
+        &prefs,
+        None,
+        ask,
+    )
+    .await
+    .is_some()
+}
+
+#[tokio::test]
+async fn subtitles_addon_failed_listing_is_not_asked_again_by_clips() {
+    let (db, id) = film_db();
+    let net = Arc::new(FakeNet::default());
+    let client = AddonClient::new(Arc::clone(&net) as Arc<dyn AddonHttp>);
+    // The addon is down: asked once, then a clip start does not wait for it again.
+    assert!(!list_film(&client, &db, id, Ask::Remembered).await);
+    assert!(!list_film(&client, &db, id, Ask::Remembered).await);
+    assert_eq!(net.asked.load(Ordering::SeqCst), 1);
+    // The owner's dialog asks again at once.
+    assert!(!list_film(&client, &db, id, Ask::Now).await);
+    assert_eq!(net.asked.load(Ordering::SeqCst), 2);
+    // Remembered for a while only.
+    client
+        .subtitle_misses
+        .lock()
+        .unwrap()
+        .values_mut()
+        .for_each(|at| *at = at.checked_sub(RETRY_AFTER).unwrap_or(*at));
+    assert!(!list_film(&client, &db, id, Ask::Remembered).await);
+    assert_eq!(net.asked.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn subtitles_addon_failed_download_is_not_tried_again_by_clips() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = Arc::new(FakeNet::default());
+    let client = AddonClient::new(Arc::clone(&net) as Arc<dyn AddonHttp>);
+    let down = sub("a1", "pol", "");
+    assert!(
+        ensure_file(&client, dir.path(), 7, &down, Ask::Remembered)
+            .await
+            .is_err()
+    );
+    assert!(
+        ensure_file(&client, dir.path(), 7, &down, Ask::Remembered)
+            .await
+            .is_err()
+    );
+    assert_eq!(net.downloads.load(Ordering::SeqCst), 1);
+    // Another film's same key is its own; the owner tries at once.
+    assert!(
+        ensure_file(&client, dir.path(), 8, &down, Ask::Remembered)
+            .await
+            .is_err()
+    );
+    assert!(
+        ensure_file(&client, dir.path(), 7, &down, Ask::Now)
+            .await
+            .is_err()
+    );
+    assert_eq!(net.downloads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn subtitles_addon_relisting_keeps_the_owners_choice() {
+    let (db, id) = film_db();
+    let old = sub("a1", "pol", "Old");
+    {
+        let conn = db.lock().unwrap();
+        crate::db::tracks::save_addon_subs(&conn, id, std::slice::from_ref(&old)).unwrap();
+        crate::db::tracks::set_choice(&conn, id, None, None, Some("a1")).unwrap();
+    }
+    let mut net = FakeNet::default();
+    net.answers.insert(
+        film_list_url(),
+        Ok(json!({"subtitles": [{"id": "n", "url": "https://subs.example/new.srt", "lang": "pol"}]})),
+    );
+    let client = AddonClient::new(Arc::new(net) as Arc<dyn AddonHttp>);
+    assert!(list_film(&client, &db, id, Ask::Now).await);
+    let kept = crate::db::tracks::item_tracks(&db.lock().unwrap(), id).unwrap();
+    let keys: Vec<String> = kept
+        .addon_subs
+        .unwrap()
+        .into_iter()
+        .map(|s| s.key)
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], "a1");
+    assert_eq!(kept.subtitle_addon.as_deref(), Some("a1"));
+}
+
+#[test]
+fn subtitles_addon_cache_of_removed_items_is_swept() {
+    let (db, id) = film_db();
+    let dir = tempfile::tempdir().unwrap();
+    for name in [id.to_string(), "999".to_string(), "notes".to_string()] {
+        std::fs::create_dir_all(dir.path().join(&name)).unwrap();
+        std::fs::write(dir.path().join(&name).join("a1.srt"), SRT).unwrap();
+    }
+    assert_eq!(sweep_cache(dir.path(), &db), 1);
+    assert!(dir.path().join(id.to_string()).is_dir());
+    assert!(!dir.path().join("999").exists());
+    assert!(dir.path().join("notes").is_dir());
+    assert_eq!(sweep_cache(&dir.path().join("none"), &db), 0);
 }

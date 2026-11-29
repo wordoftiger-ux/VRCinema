@@ -151,22 +151,26 @@ pub enum SubtitlePick<'a> {
 }
 
 /// The subtitles chosen without the owner, among the film's own and the addons' (spec
-/// 2026-11-29 §B): the film's own text in a preferred language ([`auto_subtitle`]), else an
-/// addon's in a preferred language ([`auto_addon`]), else the film's own picture subtitles in
-/// a preferred language, else none.
+/// 2026-11-29 §B), language by language in the order preferred: the film's own text in that
+/// language ([`auto_subtitle`]), else an addon's in it ([`auto_addon`]), else the film's own
+/// picture subtitles in it; none in any preferred language: none. (A Polish addon file beats
+/// the film's English text when Polish comes first.)
 pub fn auto_subtitle_any<'a>(
     file: &[SubtitleTrack],
     addons: &'a [AddonSubtitle],
     prefs: &[String],
 ) -> Option<SubtitlePick<'a>> {
-    let own = auto_subtitle(file, prefs);
-    let own_kind = own.and_then(|i| file.iter().find(|t| t.index == i).map(|t| t.kind));
-    if let (Some(i), Some(SubtitleKind::Text)) = (own, own_kind) {
-        return Some(SubtitlePick::File(i));
-    }
-    auto_addon(addons, prefs)
-        .map(SubtitlePick::Addon)
-        .or(own.map(SubtitlePick::File))
+    prefs.iter().find_map(|p| {
+        let one = std::slice::from_ref(p);
+        let own = auto_subtitle(file, one);
+        let own_kind = own.and_then(|i| file.iter().find(|t| t.index == i).map(|t| t.kind));
+        if let (Some(i), Some(SubtitleKind::Text)) = (own, own_kind) {
+            return Some(SubtitlePick::File(i));
+        }
+        auto_addon(addons, one)
+            .map(SubtitlePick::Addon)
+            .or(own.map(SubtitlePick::File))
+    })
 }
 
 /// The subtitles a film airs with: off when the owner turned them off, the owner's addon
@@ -228,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn tracks_auto_prefers_text_of_the_file_then_an_addon_then_a_picture_then_none() {
+    fn tracks_auto_goes_by_language_then_file_text_addon_picture() {
         let pol_text = [sub(0, "pol", SubtitleKind::Text, false)];
         let pol_image = [sub(0, "pol", SubtitleKind::Image, false)];
         let eng_text = [sub(3, "eng", SubtitleKind::Text, false)];
@@ -239,9 +243,19 @@ mod tests {
             auto_subtitle_any(&pol_text, &addons, &pl),
             Some(SubtitlePick::File(0))
         );
+        // Language first: a Polish addon file beats the film's English text when Polish
+        // comes first; with English first, the film's own English text.
         assert_eq!(
             auto_subtitle_any(&eng_text, &addons, &pl),
+            Some(SubtitlePick::Addon(&addons[1]))
+        );
+        assert_eq!(
+            auto_subtitle_any(&eng_text, &addons, &prefs("en, pl")),
             Some(SubtitlePick::File(3))
+        );
+        assert_eq!(
+            auto_subtitle_any(&pol_image, &addons[..1], &pl),
+            Some(SubtitlePick::File(0))
         );
         // Then the addons' in a preferred language (the best ranked one), before a picture.
         assert_eq!(

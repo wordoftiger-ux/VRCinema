@@ -7,31 +7,25 @@
 //! draws two lines with `drawtext` (`reload=1`, `expansion=none`) from two files in its
 //! folder ([`layout::SubtitleLayout::filter`]); the engine writes the cue of the clip's
 //! current output time (ffmpeg's `-progress` `out_time`, [`run::ClipClock`]) into them,
-//! wrapped to fit ([`layout::wrap`]), empty between cues.
+//! wrapped to fit ([`layout::wrap`]), empty between cues; a cue goes to the pair of files
+//! drawn with a font that has its script ([`fonts`]).
 //!
 //! A seek or a restart is a new clip with its own sidecar from the new position; the sidecar
 //! ends with its clip ([`run::LiveSubsRun`]). Picture subtitles are not here: ffmpeg lays
 //! them over the picture itself.
 
 pub mod cues;
+pub mod fonts;
 pub mod layout;
 pub mod run;
 
 pub use cues::{Cue, CueFormat, CueParser, CueTimeline};
-pub use layout::{BOTTOM_FILE, SubtitleLayout, TOP_FILE, wrap};
+pub use fonts::{Script, script_of, slot_for, slot_scripts};
+pub use layout::{BOTTOM_FILE, FontArg, SubtitleLayout, TOP_FILE, slot_files, wrap};
 pub use run::{
-    ClipClock, LiveSubsJob, LiveSubsRun, Sidecar, prepare_files, sidecar_args, sidecar_args_offset,
-    start, write_lines,
+    ClipClock, LiveSubsJob, LiveSubsRun, Sidecar, filter_lead_s, prepare_files, prepare_slots,
+    sidecar_args, sidecar_args_offset, start, write_lines, write_slot,
 };
-
-/// The font a subtitle track of language `lang` (ISO 639) needs: Japanese and Chinese ones
-/// the Japanese system font, the rest the usual one.
-pub fn needs_japanese_font(lang: &str) -> bool {
-    matches!(
-        lang.trim().to_ascii_lowercase().as_str(),
-        "ja" | "jpn" | "zh" | "zho" | "chi" | "cmn" | "yue"
-    )
-}
 
 #[cfg(test)]
 mod real_tests;

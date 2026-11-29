@@ -117,7 +117,10 @@ function textSubtitle(tr) {
   return s && (s.source === 'addon' || s.kind === 'text') ? s : null;
 }
 
-/** The sync offset of text subtitles: half a second earlier or later, or none. */
+/** The server's bound of the sync offset either way (ms). */
+export const MAX_OFFSET_MS = 600000;
+
+/** The sync offset of text subtitles: half a second earlier or later (within ±10 minutes), or none. */
 function Offset({ item, tr }) {
   const off = tr.subtitleOffsetMs ?? 0;
   const set = (ms) => choose(item, { subtitleOffsetMs: ms });
@@ -125,9 +128,9 @@ function Offset({ item, tr }) {
     <div class="dialog-field" data-subtitle-offset>
       <span data-offset-value>${t('tracks.offset', { value: seconds(off) })}</span>
       <span class="dialog-field-row">
-        <button type="button" class="btn" data-offset="earlier" title=${t('tracks.offset_earlier')} aria-label=${t('tracks.offset_earlier')}
+        <button type="button" class="btn" data-offset="earlier" disabled=${off - 500 < -MAX_OFFSET_MS} title=${t('tracks.offset_earlier')} aria-label=${t('tracks.offset_earlier')}
           onClick=${() => set(off - 500)}>${seconds(-500)}</button>
-        <button type="button" class="btn" data-offset="later" title=${t('tracks.offset_later')} aria-label=${t('tracks.offset_later')}
+        <button type="button" class="btn" data-offset="later" disabled=${off + 500 > MAX_OFFSET_MS} title=${t('tracks.offset_later')} aria-label=${t('tracks.offset_later')}
           onClick=${() => set(off + 500)}>${seconds(500)}</button>
         <button type="button" class="btn" data-offset="reset" disabled=${off === 0} onClick=${() => set(0)}>${t('tracks.offset_reset')}</button>
       </span>

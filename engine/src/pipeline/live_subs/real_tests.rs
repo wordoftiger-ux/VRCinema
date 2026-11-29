@@ -233,6 +233,8 @@ fn start_clip(
         layout: *layout,
         seg: Arc::clone(&seg),
         title: "test".into(),
+        lead_s: filter_lead_s(VideoEncoder::Libx264),
+        scripts: vec![Script::Latin],
         log: Some(Arc::new(|m: crate::i18n::Msg| eprintln!("log: {m}"))),
     });
     Run { seg, subs, dir }
@@ -369,4 +371,268 @@ async fn live_subs_real_subtitles_burn_while_the_film_is_still_being_read() {
     eprintln!("before {before:?}, third {third:?}");
     assert!(before.1 < 5, "nothing at 42 s: {before:?}");
     assert!(third.1 > 40 && third.0 < 5, "the cue at 49 s: {third:?}");
+}
+
+/// The frame number the lead film carries in its top-left blocks (three base-16 digits).
+fn frame_number(pixels: &[u8], width: usize) -> u32 {
+    let digit = |x: usize| -> u32 {
+        let v = f64::from(pixels[16 * width + x]);
+        ((v - 8.0) / 16.0).round().clamp(0.0, 15.0) as u32
+    };
+    digit(16) + 16 * digit(48) + 256 * digit(80)
+}
+
+/// How late (frames, at 30 fps) the live subtitles appear and go on the real encoder path:
+/// `VRCINEMA_LEAD_ENCODER` (`libx264`, `nvenc`), `VRCINEMA_LEAD_RATE` (the clip's read rate,
+/// 1.5 or 1), `VRCINEMA_LEAD_S` (the lead tried, default [`filter_lead_s`]), `VRCINEMA_LEAD_BURST`
+/// (the initial burst, default 0 as for a clip with live subtitles). The cues come
+/// from a file (no sidecar ffmpeg: one ffmpeg at a time); the film is a local file whose
+/// frames carry their number. Prints the delays; asserts that the cues are at most two
+/// frames off on average.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs ffmpeg (VRCINEMA_FFMPEG) and a scratch folder (VRCINEMA_SUBS_OUT)"]
+async fn live_subs_real_lead_is_measured() {
+    const FPS: u32 = 30;
+    const LEN_S: u32 = 26;
+    let ffmpeg = PathBuf::from(std::env::var("VRCINEMA_FFMPEG").unwrap());
+    let out = PathBuf::from(std::env::var("VRCINEMA_SUBS_OUT").unwrap());
+    let encoder = match std::env::var("VRCINEMA_LEAD_ENCODER").as_deref() {
+        Ok("nvenc") => VideoEncoder::H264Nvenc,
+        _ => VideoEncoder::Libx264,
+    };
+    let rate: f64 = std::env::var("VRCINEMA_LEAD_RATE")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(1.5);
+    let lead: f64 = std::env::var("VRCINEMA_LEAD_S")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or_else(|| filter_lead_s(encoder));
+    let burst: f64 = std::env::var("VRCINEMA_LEAD_BURST")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0.0);
+    std::fs::create_dir_all(out.join("_fonts")).unwrap();
+    std::fs::copy(
+        "C:/Windows/Fonts/arial.ttf",
+        out.join("_fonts").join("arial.ttf"),
+    )
+    .unwrap();
+    let film = out.join("lead.mkv");
+    if !film.is_file() {
+        let src = format!(
+            "color=c=black:size=640x{HEIGHT}:rate={FPS}:duration={LEN_S},format=gray,\
+             geq=lum='if(lt(Y\\,32)\\,if(lt(X\\,32)\\,mod(N\\,16)*16+8\\,if(lt(X\\,64)\\,\
+             mod(floor(N/16)\\,16)*16+8\\,if(lt(X\\,96)\\,mod(floor(N/256)\\,16)*16+8\\,0)))\\,30)',\
+             format=yuv420p"
+        );
+        let sine = format!("sine=frequency=440:duration={LEN_S}");
+        let film_s = film.to_string_lossy().into_owned();
+        ffmpeg_ok(
+            &ffmpeg,
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &src,
+                "-f",
+                "lavfi",
+                "-i",
+                &sine,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-g",
+                "30",
+                "-qp",
+                "10",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                &film_s,
+            ],
+            120,
+        )
+        .await;
+    }
+    // Cues of one second every two, from 3 s.
+    let starts: Vec<u32> = (0..10).map(|i| 3 + 2 * i).collect();
+    let mut ass = String::from(
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, \
+         MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for s in &starts {
+        ass.push_str(&format!(
+            "Dialogue: 0,0:00:{s:02}.00,0:00:{:02}.00,Default,,0,0,0,,MMMMMMMM\n",
+            s + 1
+        ));
+    }
+    let cues = out.join("lead_cues.ass");
+    std::fs::write(&cues, ass).unwrap();
+
+    let dir = out.join("clip_lead");
+    let _ = std::fs::remove_dir_all(&dir);
+    prepare_files(&dir).unwrap();
+    let layout = SubtitleLayout::new(HEIGHT, false);
+    let input = StreamInput {
+        url: film.to_string_lossy().into_owned(),
+        headers: Vec::new(),
+        proxy: None,
+    };
+    let options = ClipArgsOptions {
+        inputs: vec![input],
+        input_format: None,
+        mode: VideoMode::Transcode,
+        info: VideoInfo {
+            codec: "h264".into(),
+            height: HEIGHT,
+            pix_fmt: "yuv420p".into(),
+            fps: f64::from(FPS),
+            has_audio: true,
+            duration_s: Some(f64::from(LEN_S)),
+            ..VideoInfo::default()
+        },
+        encoder,
+        segment_seconds: 2,
+        out_dir: dir.clone(),
+        start_at_s: 0.0,
+        readrate: Some(ReadRate {
+            rate,
+            initial_burst_s: burst,
+            catchup: None,
+        }),
+        overlay: None,
+        duration_limit_s: None,
+    };
+    let extras = ClipExtras {
+        max_height: Some(HEIGHT),
+        text_overlay: Some(layout.filter("../_fonts/arial.ttf")),
+        ..ClipExtras::default()
+    };
+    let args = build_clip_args_ext(&options, &extras);
+    let seg = Arc::new(ClipSegmenter::start(
+        &ffmpeg,
+        args,
+        dir.clone(),
+        Some(dir.clone()),
+    ));
+    let cues_s = cues.to_string_lossy().replace('/', "\\");
+    let subs = start(LiveSubsJob {
+        ffmpeg: PathBuf::from("cmd.exe"),
+        sidecar: Sidecar {
+            args: os(&["/d", "/c", "type", &cues_s]),
+            shift_s: 0.0,
+            web_source: false,
+        },
+        dir: dir.clone(),
+        layout,
+        seg: Arc::clone(&seg),
+        title: "lead".into(),
+        lead_s: lead,
+        scripts: vec![Script::Latin],
+        log: Some(Arc::new(|m: crate::i18n::Msg| eprintln!("log: {m}"))),
+    });
+    let began = std::time::Instant::now();
+    while seg.state() == SegmenterState::Running
+        && seg.out_time_s().unwrap_or(0.0) < f64::from(LEN_S) - 1.0
+        && began.elapsed() < Duration::from_secs(60)
+    {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    seg.kill();
+    let _ = tokio::time::timeout(Duration::from_secs(10), seg.wait()).await;
+    subs.stop();
+
+    let mut segs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "ts"))
+        .collect();
+    segs.sort();
+    let list = segs
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("|");
+    let raw = dir.join("frames.gray");
+    let raw_s = raw.to_string_lossy().into_owned();
+    let input = format!("concat:{list}");
+    ffmpeg_ok(
+        &ffmpeg,
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-i",
+            &input,
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            &raw_s,
+        ],
+        60,
+    )
+    .await;
+    let pixels = std::fs::read(&raw).unwrap();
+    let width = 640usize;
+    let frame_len = width * HEIGHT as usize;
+    let bottom_top = HEIGHT - layout.bottom_px - layout.font_px;
+    let text_on = |f: &[u8]| -> bool {
+        (bottom_top..HEIGHT - layout.bottom_px + 3)
+            .map(|y| {
+                f[y as usize * width..(y as usize + 1) * width]
+                    .iter()
+                    .filter(|&&p| p > 215)
+                    .count()
+            })
+            .sum::<usize>()
+            > 40
+    };
+    let frames: Vec<(u32, bool)> = pixels
+        .chunks_exact(frame_len)
+        .map(|f| (frame_number(f, width), text_on(f)))
+        .collect();
+    // Where the text is on (frame numbers of the film).
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for (n, on) in &frames {
+        match runs.last_mut() {
+            Some(run) if *on && run.1 + 1 == *n => run.1 = *n,
+            _ if *on => runs.push((*n, *n)),
+            _ => {}
+        }
+    }
+    eprintln!("text on (frames): {runs:?}");
+    let mut delays = Vec::new();
+    for s in &starts {
+        let cue = s * FPS;
+        // The run of text that starts nearest the cue (within 25 frames).
+        let run = runs
+            .iter()
+            .find(|(a, _)| (i64::from(*a) - i64::from(cue)).abs() <= 25);
+        let on = run.map(|(a, _)| i64::from(*a) - i64::from(cue));
+        let off = run.map(|(_, b)| i64::from(*b) + 1 - i64::from(cue + FPS));
+        eprintln!(
+            "{encoder:?} rate {rate} burst {burst} lead {lead}: cue {s} s: on {on:?}, off {off:?} frames"
+        );
+        delays.extend(on);
+    }
+    eprintln!("frames decoded: {}", frames.len());
+    assert!(delays.len() >= 5, "cues found: {delays:?}");
+    let mean = delays.iter().sum::<i64>() as f64 / delays.len() as f64;
+    eprintln!(
+        "mean delay {mean:.1} frames ({:.3} s)",
+        mean / f64::from(FPS)
+    );
+    assert!(mean.abs() <= 2.0, "late or early by {mean:.1} frames");
 }

@@ -11,7 +11,7 @@ use axum::routing::post;
 use serde_json::{Value, json};
 
 use super::{ApiError, ApiResult, AppState, JsonBody, json_ok};
-use crate::addons::subtitles::{ADDON_PREFIX, AddonSubtitle, ensure_file, list_for_item};
+use crate::addons::subtitles::{ADDON_PREFIX, AddonSubtitle, Ask, ensure_file, list_for_item};
 use crate::db::tracks::{ItemTracks, item_tracks, set_choice, set_offset, tracks_of};
 use crate::db::{ChannelSettings, QueueItem, QueueRepo};
 use crate::engine::Command;
@@ -226,7 +226,7 @@ async fn set_tracks(
             .iter()
             .find(|a| &a.key == key)
     {
-        ensure_file(&state.addons, dir, item.id, sub)
+        ensure_file(&state.addons, dir, item.id, sub, Ask::Now)
             .await
             .map_err(|e| {
                 ApiError::coded(StatusCode::BAD_GATEWAY, "subtitle_download_failed", &[])
@@ -268,6 +268,7 @@ async fn list_addon_subtitles(
         &item.title,
         &prefs,
         crate::addons::subtitles::local_size(&item.source_url),
+        Ask::Now,
     )
     .await
     .is_some();

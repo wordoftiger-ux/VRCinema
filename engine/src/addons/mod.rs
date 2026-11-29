@@ -583,6 +583,9 @@ pub struct AddonClient {
     cache: Mutex<HashMap<String, (Instant, Arc<Value>)>>,
     /// Held while Cinemeta is being seeded (one attempt at a time); the time of the last failure.
     pub seed_gate: tokio::sync::Mutex<Option<Instant>>,
+    /// Subtitle listings and downloads that failed lately (`list:<item>`, `file:<item>:<key>`)
+    /// and when: a clip start does not wait for them again (see `subtitles::RETRY_AFTER`).
+    pub(crate) subtitle_misses: Mutex<HashMap<String, Instant>>,
 }
 
 impl AddonClient {
@@ -591,6 +594,7 @@ impl AddonClient {
             http,
             cache: Mutex::new(HashMap::new()),
             seed_gate: tokio::sync::Mutex::new(None),
+            subtitle_misses: Mutex::new(HashMap::new()),
         }
     }
 

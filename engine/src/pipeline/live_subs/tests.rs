@@ -323,9 +323,103 @@ fn live_subs_clock_follows_the_progress_and_never_goes_back() {
 }
 
 #[test]
-fn live_subs_font_for_japanese_and_chinese_tracks() {
-    assert!(needs_japanese_font("jpn"));
-    assert!(needs_japanese_font("ZH"));
-    assert!(!needs_japanese_font("pol"));
-    assert!(!needs_japanese_font(""));
+fn live_subs_font_follows_the_script_of_the_cue() {
+    use super::fonts::{script_of_lang, windows_font_file, windows_fonts};
+    // The cue's own script.
+    assert_eq!(script_of("Zażółć gęślą jaźń"), Script::Latin);
+    assert_eq!(script_of("Привет, мир"), Script::Latin);
+    assert_eq!(script_of("Γειά σου"), Script::Latin);
+    assert_eq!(script_of("안녕하세요"), Script::Hangul);
+    assert_eq!(script_of("こんにちは、世界"), Script::Japanese);
+    assert_eq!(script_of("你好，世界"), Script::Han);
+    assert_eq!(script_of("สวัสดี"), Script::Thai);
+    assert_eq!(script_of("مرحبا بالعالم"), Script::Arabic);
+    assert_eq!(script_of("שלום עולם"), Script::Hebrew);
+    assert_eq!(script_of("- OK! 안녕"), Script::Hangul);
+    // The track's language.
+    assert_eq!(script_of_lang("kor"), Some(Script::Hangul));
+    assert_eq!(script_of_lang("ZH"), Some(Script::Han));
+    assert_eq!(script_of_lang("jpn"), Some(Script::Japanese));
+    assert_eq!(script_of_lang("pol"), Some(Script::Latin));
+    assert_eq!(script_of_lang("rus"), Some(Script::Latin));
+    assert_eq!(script_of_lang("und"), None);
+    assert_eq!(script_of_lang(""), None);
+    // Slots: the default font first, the language's, or the usual ones when it is unknown.
+    assert_eq!(slot_scripts("pol"), [Script::Latin]);
+    assert_eq!(slot_scripts("ko"), [Script::Latin, Script::Hangul]);
+    assert_eq!(slot_scripts("ara"), [Script::Latin, Script::Arabic]);
+    assert!(slot_scripts("und").len() > 2);
+    // A cue goes to its script's slot, or one whose font covers it, or the default one.
+    let slots = [Script::Latin, Script::Han, Script::Hangul, Script::Arabic];
+    assert_eq!(slot_for(Script::Hangul, &slots), 2);
+    assert_eq!(slot_for(Script::Japanese, &slots), 1);
+    assert_eq!(slot_for(Script::Hebrew, &slots), 3);
+    assert_eq!(slot_for(Script::Thai, &slots), 0);
+    assert_eq!(slot_for(Script::Latin, &slots), 0);
+    assert_eq!(slot_for(Script::Han, &[Script::Latin, Script::Japanese]), 1);
+    // Windows fonts: the first one there, none when missing.
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(windows_font_file(Script::Hangul, dir.path()), None);
+    std::fs::write(dir.path().join("simsun.ttc"), b"x").unwrap();
+    assert_eq!(
+        windows_font_file(Script::Han, dir.path()),
+        Some(dir.path().join("simsun.ttc"))
+    );
+    assert_eq!(windows_fonts(Script::Hangul)[0], "malgun.ttf");
+    assert_eq!(windows_fonts(Script::Arabic)[0], "segoeui.ttf");
+    assert_eq!(windows_fonts(Script::Thai)[0], "LeelawUI.ttf");
+}
+
+#[test]
+fn live_subs_each_font_slot_has_its_own_files_and_filters() {
+    let layout = SubtitleLayout::new(1080, false);
+    let f = layout.filter_fonts(&[
+        FontArg::File("../_fonts/arial-1.ttf".into()),
+        FontArg::Name("Noto Sans CJK KR".into()),
+    ]);
+    assert_eq!(f.matches("drawtext=").count(), 4);
+    assert!(f.contains("fontfile=../_fonts/arial-1.ttf:textfile=subtitle_top.txt"));
+    assert!(f.contains("font='Noto Sans CJK KR':textfile=subtitle_top_1.txt"));
+    assert!(f.contains("textfile=subtitle_bottom_1.txt"));
+    assert_eq!(f.contains("text_shaping=1"), cfg!(windows));
+    let dir = tempfile::tempdir().unwrap();
+    prepare_slots(dir.path(), 3).unwrap();
+    for slot in 0..3 {
+        let (top, bottom) = slot_files(slot);
+        assert!(dir.path().join(top).is_file());
+        assert!(dir.path().join(bottom).is_file());
+    }
+    write_slot(dir.path(), 2, &[String::new(), "안녕".into()]).unwrap();
+    let kept = std::fs::read(dir.path().join("subtitle_bottom_2.txt")).unwrap();
+    assert!(kept.starts_with("안녕".as_bytes()));
+}
+#[test]
+fn live_subs_ass_brace_without_its_close_stays_text() {
+    use super::cues::clean_ass;
+    assert_eq!(clean_ass(r"{\i1}Hi {there"), "Hi {there");
+    assert_eq!(clean_ass("a{b}c{"), "ac{");
+    assert_eq!(
+        clean_ass(r"Zażółć {\b1}gęślą{\b0}\Njaźń"),
+        "Zażółć gęślą\njaźń"
+    );
+    assert_eq!(clean_ass(r"{\p1}m 0 0 {x"), "");
+}
+
+#[test]
+fn live_subs_only_a_web_source_is_a_second_reader() {
+    assert!(run::is_web_source("https://cdn.example/film.mkv"));
+    assert!(run::is_web_source("http://10.0.0.5/film.mkv"));
+    assert!(!run::is_web_source(
+        "http://127.0.0.1:8080/internal/torrent/abc/0"
+    ));
+    assert!(!run::is_web_source("http://localhost:8080/x"));
+    assert!(!run::is_web_source("http://[::1]:8080/x"));
+    assert!(!run::is_web_source(r"C:\Films\a.mkv"));
+    assert!(!run::is_web_source("file:///C:/Films/a.mkv"));
+    let web = StreamInput {
+        url: "https://cdn.example/film.mkv".into(),
+        headers: Vec::new(),
+        proxy: None,
+    };
+    assert!(sidecar_args(&web, 0, 0.0).web_source);
 }

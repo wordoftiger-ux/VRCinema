@@ -27,6 +27,42 @@ pub const MAX_LISTED: usize = 60;
 const MAX_PER_ADDON: usize = 300;
 /// The value of an addon's subtitles in the panel's `tracks` (`addon:<key>`).
 pub const ADDON_PREFIX: &str = "addon:";
+/// A listing or download that failed is not tried again by a clip start for this long (the
+/// owner's Subtitles dialog asks again at once).
+pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// Who asks: a clip start ([`Ask::Remembered`]: skips what failed within [`RETRY_AFTER`],
+/// so seeks never wait again for an addon that is down) or the owner ([`Ask::Now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Remembered,
+    Now,
+}
+
+impl AddonClient {
+    /// `what` failed less than [`RETRY_AFTER`] ago.
+    fn failed_lately(&self, what: &str) -> bool {
+        let mut misses = self
+            .subtitle_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        misses.retain(|_, at| at.elapsed() < RETRY_AFTER);
+        misses.contains_key(what)
+    }
+
+    /// Remembers that `what` failed now (`ok`: forgets it).
+    fn note_outcome(&self, what: String, ok: bool) {
+        let mut misses = self
+            .subtitle_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if ok {
+            misses.remove(&what);
+        } else {
+            misses.insert(what, std::time::Instant::now());
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "subtitles_tests.rs"]
@@ -543,12 +579,15 @@ pub fn cached_file(dir: &Path, item_id: i64, key: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The file of `sub` for the item: downloaded and converted once, then read from the cache.
+/// The file of `sub` for the item: downloaded and converted once, then read from the cache. A
+/// failed download is remembered: [`Ask::Remembered`] does not try it again for
+/// [`RETRY_AFTER`].
 pub async fn ensure_file(
     client: &AddonClient,
     dir: &Path,
     item_id: i64,
     sub: &AddonSubtitle,
+    ask: Ask,
 ) -> Result<PathBuf, AddonError> {
     if !sub.key.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(AddonError::invalid());
@@ -556,6 +595,21 @@ pub async fn ensure_file(
     if let Some(path) = cached_file(dir, item_id, &sub.key) {
         return Ok(path);
     }
+    let what = format!("file:{item_id}:{}", sub.key);
+    if ask == Ask::Remembered && client.failed_lately(&what) {
+        return Err(AddonError(Msg::error("subtitle_failed_lately")));
+    }
+    let got = download_file(client, dir, item_id, sub).await;
+    client.note_outcome(what, got.is_ok());
+    got
+}
+
+async fn download_file(
+    client: &AddonClient,
+    dir: &Path,
+    item_id: i64,
+    sub: &AddonSubtitle,
+) -> Result<PathBuf, AddonError> {
     let bytes = client.download_subtitle(&sub.url).await?;
     let (text, ext) = subtitle_text(&bytes, &sub.lang)?;
     let folder = dir.join(item_id.to_string());
@@ -569,8 +623,11 @@ pub async fn ensure_file(
 }
 
 /// Asks the subtitle addons for the item's title (when it has one and any enabled addon offers
-/// subtitles for it), ranks the answer and keeps it with the item. `None`: nothing to ask or no
-/// addon answered (what was kept stays).
+/// subtitles for it), ranks the answer and keeps it with the item. `None`: nothing to ask, no
+/// addon answered (what was kept stays), or ([`Ask::Remembered`]) no addon answered less than
+/// [`RETRY_AFTER`] ago. The owner's chosen addon file stays listed even when the addons no
+/// longer offer it (its file is kept).
+#[allow(clippy::too_many_arguments)]
 pub async fn list_for_item(
     client: &AddonClient,
     db: &Mutex<Connection>,
@@ -579,6 +636,7 @@ pub async fn list_for_item(
     title: &str,
     prefs: &[String],
     video_size: Option<u64>,
+    ask: Ask,
 ) -> Option<Vec<AddonSubtitle>> {
     let (meta, addons) = {
         let conn = db.lock().unwrap_or_else(PoisonError::into_inner);
@@ -595,16 +653,59 @@ pub async fn list_for_item(
     if addons.is_empty() {
         return None;
     }
+    let what = format!("list:{item_id}");
+    if ask == Ask::Remembered && client.failed_lately(&what) {
+        return None;
+    }
     let filename = video_filename(source_url, title);
     let extra = SubtitleExtra {
         filename: Some(filename.clone()),
         video_size,
     };
-    let found = client.subtitles(&addons, &meta.0, &meta.1, &extra).await?;
-    let ranked = rank(found, prefs, &filename);
+    let found = client.subtitles(&addons, &meta.0, &meta.1, &extra).await;
+    client.note_outcome(what, found.is_some());
+    let mut ranked = rank(found?, prefs, &filename);
     let conn = db.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = crate::db::tracks::item_tracks(&conn, item_id).unwrap_or_default();
+    if let Some(chosen) = kept.subtitle_addon.as_deref()
+        && !ranked.iter().any(|s| s.key == chosen)
+        && let Some(old) = kept
+            .addon_subs
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.key == chosen)
+    {
+        ranked.insert(0, old);
+    }
     let _ = crate::db::tracks::save_addon_subs(&conn, item_id, &ranked);
     Some(ranked)
+}
+
+/// Removes the cached subtitle folders of items no longer kept (deleted or purged from the
+/// history); called once at start. Answers how many were removed.
+pub fn sweep_cache(dir: &Path, db: &Mutex<Connection>) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let folders: Vec<(i64, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let id: i64 = e.file_name().to_str()?.parse().ok()?;
+            Some((id, e.path()))
+        })
+        .collect();
+    let gone: Vec<PathBuf> = {
+        let conn = db.lock().unwrap_or_else(PoisonError::into_inner);
+        folders
+            .into_iter()
+            .filter(|(id, _)| matches!(crate::db::QueueRepo::new(&conn).get(*id), Ok(None)))
+            .map(|(_, path)| path)
+            .collect()
+    };
+    gone.iter()
+        .filter(|path| std::fs::remove_dir_all(path).is_ok())
+        .count()
 }
 
 /// The size of a source that is a file on this computer (sent to the addons as `videoSize`).

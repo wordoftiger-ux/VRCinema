@@ -63,29 +63,77 @@ impl SubtitleLayout {
     /// The two `drawtext` filters (one input, one output) reading [`TOP_FILE`] and
     /// [`BOTTOM_FILE`] from ffmpeg's working folder every frame, `font` named relative to it.
     pub fn filter(&self, font: &str) -> String {
-        debug_assert!(
-            font.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        );
+        self.filter_fonts(&[FontArg::File(font.to_string())])
+    }
+
+    /// [`Self::filter`] for each slot's font (see [`super::fonts`]): two `drawtext` per slot,
+    /// reading [`slot_files`]; with `text_shaping=1` where the bundled ffmpeg has it (Windows),
+    /// so Arabic and Hebrew are joined and ordered right to left.
+    pub fn filter_fonts(&self, fonts: &[FontArg]) -> String {
         let k = f64::from(self.font_px) / FONT_PX;
         let px = |v: f64| ((v * k).round() as u32).max(1);
         let bottom_top = self.bottom_px + self.font_px;
         let top_top = bottom_top + self.line_px;
-        let draw = |file: &str, from_bottom: u32| {
+        let shaping = if cfg!(windows) { ":text_shaping=1" } else { "" };
+        let draw = |font: &FontArg, file: &str, from_bottom: u32| {
             format!(
-                "drawtext=fontfile={font}:textfile={file}:reload=1:expansion=none:\
+                "drawtext={font}:textfile={file}:reload=1:expansion=none:\
                  fontsize={size}:fontcolor=white:borderw={outline}:bordercolor=black@0.85:\
                  shadowcolor=black@0.5:shadowx={shadow}:shadowy={shadow}:\
-                 x=(w-text_w)/2:y=h-{from_bottom}",
+                 x=(w-text_w)/2:y=h-{from_bottom}{shaping}",
+                font = font.option(),
                 size = self.font_px,
                 outline = px(OUTLINE_PX),
                 shadow = px(SHADOW_PX),
             )
         };
-        format!(
-            "{},{}",
-            draw(TOP_FILE, top_top),
-            draw(BOTTOM_FILE, bottom_top)
+        fonts
+            .iter()
+            .enumerate()
+            .flat_map(|(slot, font)| {
+                let (top, bottom) = slot_files(slot);
+                [draw(font, &top, top_top), draw(font, &bottom, bottom_top)]
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// A slot's font in a `drawtext`: a file relative to ffmpeg's working folder, or (Linux) a
+/// fontconfig name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontArg {
+    File(String),
+    Name(String),
+}
+
+impl FontArg {
+    fn option(&self) -> String {
+        match self {
+            Self::File(file) => {
+                debug_assert!(
+                    file.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+                );
+                format!("fontfile={file}")
+            }
+            Self::Name(name) => {
+                debug_assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' '));
+                format!("font='{name}'")
+            }
+        }
+    }
+}
+
+/// The text files of slot `slot`: `(upper line, lower line)`; slot 0 is [`TOP_FILE`] and
+/// [`BOTTOM_FILE`].
+pub fn slot_files(slot: usize) -> (String, String) {
+    if slot == 0 {
+        (TOP_FILE.to_string(), BOTTOM_FILE.to_string())
+    } else {
+        (
+            format!("subtitle_top_{slot}.txt"),
+            format!("subtitle_bottom_{slot}.txt"),
         )
     }
 }

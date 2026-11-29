@@ -29,7 +29,7 @@ use crate::pipeline::ffmpeg_args::{
     height_caps, light_profile,
 };
 use crate::pipeline::live_subs::{
-    self, LiveSubsJob, LiveSubsRun, Sidecar, SubtitleLayout, sidecar_args_offset,
+    self, FontArg, LiveSubsJob, LiveSubsRun, Sidecar, SubtitleLayout, sidecar_args_offset,
 };
 use crate::pipeline::loading::{LoadStage, LoadStages};
 use crate::pipeline::probe::{
@@ -191,6 +191,17 @@ pub fn clip_readrate(live: bool, ticker: bool, ahead: bool) -> Option<ReadRate> 
     }
 }
 
+/// [`clip_readrate`] of a clip that draws live subtitles: without the initial burst. At the
+/// burst's speed (ten times real time and more) the text is brought up to date every 50 ms,
+/// half a second of film, and it lands on the wrong frames; measured, the cues of the burst
+/// were all missed or merged (`live_subs_real_lead_is_measured`, `VRCINEMA_LEAD_BURST=20`).
+pub fn live_text_readrate(rate: Option<ReadRate>) -> Option<ReadRate> {
+    rate.map(|r| ReadRate {
+        initial_burst_s: 0.0,
+        ..r
+    })
+}
+
 /// Marks in ffmpeg's error output of the ticker's filters (ffmpeg names a filter of a graph
 /// `Parsed_<filter>_<n>`) and of the files they read: only such a failure starts the clip
 /// again without the ticker. Plain words ("movie", "font") would also match a film's file name.
@@ -313,6 +324,8 @@ struct LiveText {
     overlay: String,
     sidecar: Sidecar,
     layout: SubtitleLayout,
+    /// The script of each font slot of `overlay`.
+    scripts: Vec<live_subs::Script>,
 }
 
 /// Places the font and the (empty) text files of the live subtitles in the clip folder;
@@ -326,23 +339,29 @@ fn prepare_live_text(d: &ClipFactoryDeps, s: &LiveTextStart<'_>) -> Option<LiveT
         .find(|t| t.index == s.index)
         .map(|t| t.lang.as_str())
         .unwrap_or_default();
-    let font_lang = if live_subs::needs_japanese_font(lang) {
-        Lang::Ja
-    } else {
-        Lang::En
-    };
-    let font = font_for(font_lang, "", &d.font_file, &system_fonts_dir());
-    let placed = if font.file().is_file() {
-        place_ticker_font(font.file(), &d.clips_dir)
-            .and_then(|name| live_subs::prepare_files(s.out_dir).map(|()| name))
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            font.file().display().to_string(),
-        ))
-    };
-    let font_name = match placed {
-        Ok(name) => name,
+    let default = font_for(Lang::En, "", &d.font_file, &system_fonts_dir());
+    let slots = live_text_fonts(
+        &live_subs::slot_scripts(lang),
+        default.file(),
+        &system_fonts_dir(),
+        cfg!(windows),
+    );
+    let placed = slots
+        .iter()
+        .map(|(_, font)| match font {
+            SlotFont::File(file) if file.is_file() => {
+                place_ticker_font(file, &d.clips_dir).map(FontArg::File)
+            }
+            SlotFont::File(file) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                file.display().to_string(),
+            )),
+            SlotFont::Name(name) => Ok(FontArg::Name((*name).to_string())),
+        })
+        .collect::<std::io::Result<Vec<FontArg>>>()
+        .and_then(|fonts| live_subs::prepare_slots(s.out_dir, fonts.len()).map(|()| fonts));
+    let fonts = match placed {
+        Ok(fonts) => fonts,
         Err(e) => {
             if let Some(log) = &d.log {
                 log(Msg::new("log.subtitles_failed")
@@ -354,10 +373,50 @@ fn prepare_live_text(d: &ClipFactoryDeps, s: &LiveTextStart<'_>) -> Option<LiveT
     };
     let layout = SubtitleLayout::new(s.frame_height, s.ticker);
     Some(LiveText {
-        overlay: layout.filter(&font_name),
+        overlay: layout.filter_fonts(&fonts),
         sidecar: sidecar_args_offset(s.input, s.index, s.start_at_s, s.offset_s),
         layout,
+        scripts: slots.into_iter().map(|(script, _)| script).collect(),
     })
+}
+
+/// Where a font slot's font comes from.
+#[derive(Debug, Clone, PartialEq)]
+enum SlotFont {
+    File(PathBuf),
+    /// A fontconfig name (Linux).
+    Name(&'static str),
+}
+
+/// The font of each slot for `scripts` (the first the default font, `default`): on Windows a
+/// system font file in `fonts_dir` that covers the script (a script without one is left out:
+/// its cues are drawn with the default font); elsewhere a fontconfig name, only for a track
+/// whose language is known (an unknown one keeps the default font alone, as a system without
+/// fontconfig in its ffmpeg would refuse the names).
+fn live_text_fonts(
+    scripts: &[live_subs::Script],
+    default: &Path,
+    fonts_dir: &Path,
+    windows: bool,
+) -> Vec<(live_subs::Script, SlotFont)> {
+    let unknown_language = scripts.len() > 2 || scripts.is_empty();
+    let mut out = vec![(
+        live_subs::Script::Latin,
+        SlotFont::File(default.to_path_buf()),
+    )];
+    for &script in scripts.iter().filter(|s| **s != live_subs::Script::Latin) {
+        let font = if windows {
+            live_subs::fonts::windows_font_file(script, fonts_dir).map(SlotFont::File)
+        } else if unknown_language {
+            None
+        } else {
+            Some(SlotFont::Name(live_subs::fonts::linux_font(script)))
+        };
+        if let Some(font) = font.filter(|f| out.iter().all(|(_, o)| o != f)) {
+            out.push((script, font));
+        }
+    }
+    out
 }
 
 /// What a clip burns in and plays of the film's own streams (spec §4): the owner's choice or
@@ -804,6 +863,7 @@ async fn list_addon_subtitles(
         &item.title,
         &prefs,
         size,
+        crate::addons::subtitles::Ask::Remembered,
     )
     .await;
 }
@@ -819,9 +879,15 @@ async fn place_addon_subtitles(
 ) -> Option<String> {
     let source = source?;
     let placed = async {
-        let file = crate::addons::subtitles::ensure_file(&source.client, &source.dir, item.id, sub)
-            .await
-            .map_err(|e| e.0)?;
+        let file = crate::addons::subtitles::ensure_file(
+            &source.client,
+            &source.dir,
+            item.id,
+            sub,
+            crate::addons::subtitles::Ask::Remembered,
+        )
+        .await
+        .map_err(|e| e.0)?;
         let ext = file
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -1887,7 +1953,11 @@ async fn start_clip(
         segment_seconds: d.segment_seconds,
         out_dir: out_dir.clone(),
         start_at_s,
-        readrate: clip_readrate(live, ticker.is_some(), ahead),
+        readrate: if live_text.is_some() {
+            live_text_readrate(clip_readrate(live, ticker.is_some(), ahead))
+        } else {
+            clip_readrate(live, ticker.is_some(), ahead)
+        },
         overlay: None,
         duration_limit_s: out_point_limit(&item, live, start_at_s),
     };
@@ -1987,6 +2057,8 @@ async fn start_clip(
             layout: live.layout,
             seg: Arc::clone(&seg),
             title: item.title.clone(),
+            lead_s: live_subs::filter_lead_s(encoder),
+            scripts: live.scripts,
             log: d.log.clone(),
         })
     });
@@ -4238,6 +4310,70 @@ mod tests {
             assert_eq!(clip_readrate(true, true, ahead), None);
             assert_eq!(clip_readrate(true, false, ahead), None);
         }
+    }
+
+    /// The fonts of a clip's live subtitles: the default first, then a system font per
+    /// script of the track's language (Windows files; Linux fontconfig names for a known
+    /// language only), one that is missing left out.
+    #[test]
+    fn live_subtitle_fonts_cover_the_track_script() {
+        use live_subs::Script;
+        let dir = tempfile::tempdir().unwrap();
+        let default = dir.path().join("default.ttf");
+        std::fs::write(dir.path().join("malgun.ttf"), b"x").unwrap();
+        std::fs::write(dir.path().join("segoeui.ttf"), b"x").unwrap();
+        let fonts = |lang: &str, windows: bool| {
+            live_text_fonts(
+                &live_subs::slot_scripts(lang),
+                &default,
+                dir.path(),
+                windows,
+            )
+        };
+        assert_eq!(
+            fonts("kor", true),
+            [
+                (Script::Latin, SlotFont::File(default.clone())),
+                (
+                    Script::Hangul,
+                    SlotFont::File(dir.path().join("malgun.ttf"))
+                ),
+            ]
+        );
+        assert_eq!(fonts("pol", true).len(), 1);
+        // Thai's font is missing here: its cues use the default font.
+        assert_eq!(fonts("tha", true).len(), 1);
+        // Unknown language: every script with a font here (Hangul and Arabic).
+        let any: Vec<Script> = fonts("und", true).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(any, [Script::Latin, Script::Hangul, Script::Arabic]);
+        // Linux: names, for a known language only.
+        assert_eq!(
+            fonts("ara", false)[1],
+            (Script::Arabic, SlotFont::Name("Noto Sans Arabic"))
+        );
+        assert_eq!(fonts("und", false).len(), 1);
+    }
+
+    /// Live subtitles are drawn at the clip's pace only: no initial burst, the rate kept.
+    #[test]
+    fn a_clip_with_live_subtitles_has_no_burst() {
+        assert_eq!(
+            live_text_readrate(clip_readrate(false, false, false)),
+            Some(ReadRate {
+                rate: READRATE,
+                initial_burst_s: 0.0,
+                catchup: None
+            })
+        );
+        assert_eq!(
+            live_text_readrate(clip_readrate(false, true, false)),
+            Some(ReadRate {
+                rate: 1.0,
+                initial_burst_s: 0.0,
+                catchup: Some(READRATE)
+            })
+        );
+        assert_eq!(live_text_readrate(None), None);
     }
 
     /// With the real ffmpeg: the clip with the ticker is read at the pace it plays after the

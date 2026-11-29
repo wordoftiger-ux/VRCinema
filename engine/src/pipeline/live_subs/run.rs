@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
 use super::cues::{CueFormat, CueParser, CueTimeline};
-use super::layout::{BOTTOM_FILE, SubtitleLayout, TOP_FILE};
+use super::fonts::{Script, script_of, slot_for};
+use super::layout::{BOTTOM_FILE, SubtitleLayout, TOP_FILE, slot_files};
+use crate::config::VideoEncoder;
 use crate::i18n::Msg;
 use crate::pipeline::clip_factory::SharedLogFn;
 use crate::pipeline::ffmpeg_args::input_options;
@@ -29,9 +31,22 @@ pub const SIDECAR_READRATE: f64 = 2.0;
 pub const SIDECAR_BURST_S: f64 = 60.0;
 /// How often the drawn text is brought up to date.
 const REFRESH: Duration = Duration::from_millis(50);
-/// ffmpeg's filters run a little ahead of the time its progress reports (the frames inside
-/// the encoder): the text of that time is drawn.
-pub const FILTER_LEAD_S: f64 = 0.25;
+/// How far the filters are from the time ffmpeg's progress reports (seconds of film; the
+/// text of progress time + this is drawn). Measured on the real clip path
+/// (`live_subs_real_lead_is_measured`, 30 fps, no initial burst): with no lead the text came
+/// 10.6 to 11.3 frames *early* on libx264 and on h264_nvenc alike, at 1.5× and at 1× (the
+/// reported time runs ahead of the picture being filtered, by about 0.36 s whatever the
+/// encoder), so the lead is negative; with it the cues land within ±3 frames.
+pub fn filter_lead_s(encoder: VideoEncoder) -> f64 {
+    match encoder {
+        VideoEncoder::Libx264 => LEAD_LIBX264_S,
+        VideoEncoder::H264Nvenc => LEAD_NVENC_S,
+        // Not measured here (no such card): taken as NVENC's, which matched libx264's.
+        VideoEncoder::H264Qsv | VideoEncoder::H264Amf | VideoEncoder::H264Vaapi => LEAD_NVENC_S,
+    }
+}
+const LEAD_LIBX264_S: f64 = -0.36;
+const LEAD_NVENC_S: f64 = -0.36;
 /// The clip's progress period while it draws live subtitles (`-stats_period`).
 pub const PROGRESS_PERIOD_S: &str = "0.25";
 /// Between two progress reports the time is carried on at the rate of the last ones, at
@@ -46,6 +61,9 @@ const STDERR_KEEP: usize = 2048;
 pub struct Sidecar {
     pub args: Vec<OsString>,
     pub shift_s: f64,
+    /// The source is a web address (not a file or this app's torrent route): the sidecar is
+    /// a second reader of it, which some hosts refuse (logged as such).
+    pub web_source: bool,
 }
 
 /// The sidecar for text subtitle stream `index` (`0:s:<index>`) of `input` (a file, an HTTP
@@ -109,7 +127,22 @@ pub fn sidecar_args_offset(
     Sidecar {
         args,
         shift_s: start_at_s - from - offset_s,
+        web_source: is_web_source(&input.url),
     }
+}
+
+/// `url` is an http(s) address of another computer (this app's own routes, such as the
+/// torrent one, are on the loopback address).
+pub fn is_web_source(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && match u.host() {
+                Some(url::Host::Domain(d)) => !d.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => !ip.is_loopback(),
+                None => false,
+            }
+    })
 }
 
 /// The clip's current output time from ffmpeg's progress reports (`out_time`, every
@@ -169,6 +202,13 @@ pub fn write_lines(dir: &Path, lines: &[String; 2]) -> std::io::Result<()> {
     TickerText::write_in_place(&dir.join(TOP_FILE), &lines[0])
 }
 
+/// [`write_lines`] into the text files of font slot `slot` ([`slot_files`]).
+pub fn write_slot(dir: &Path, slot: usize, lines: &[String; 2]) -> std::io::Result<()> {
+    let (top, bottom) = slot_files(slot);
+    TickerText::write_in_place(&dir.join(bottom), &lines[1])?;
+    TickerText::write_in_place(&dir.join(top), &lines[0])
+}
+
 /// What a running clip's live subtitles need.
 pub struct LiveSubsJob {
     pub ffmpeg: PathBuf,
@@ -179,6 +219,12 @@ pub struct LiveSubsJob {
     /// The clip's ffmpeg: its progress is the clock, its end the end of the sidecar.
     pub seg: Arc<ClipSegmenter>,
     pub title: String,
+    /// Added to the clip's progress time to get the time of the frame being filtered
+    /// ([`filter_lead_s`]; negative: behind).
+    pub lead_s: f64,
+    /// The script of each font slot of the clip's filters, the default font's first
+    /// ([`super::fonts::slot_scripts`]); a cue goes to the slot of its script.
+    pub scripts: Vec<Script>,
     pub log: Option<SharedLogFn>,
 }
 
@@ -206,8 +252,13 @@ impl Drop for LiveSubsRun {
 /// Creates the clip folder with the two text files, empty: they must exist before the clip's
 /// ffmpeg starts (drawtext opens them when it is set up).
 pub fn prepare_files(dir: &Path) -> std::io::Result<()> {
+    prepare_slots(dir, 1)
+}
+
+/// [`prepare_files`] for `slots` font slots.
+pub fn prepare_slots(dir: &Path, slots: usize) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    write_lines(dir, &[String::new(), String::new()])
+    (0..slots.max(1)).try_for_each(|slot| write_slot(dir, slot, &[String::new(), String::new()]))
 }
 
 /// Starts the sidecar and the task drawing its cues (inside a tokio runtime).
@@ -279,7 +330,7 @@ async fn run(job: LiveSubsJob) {
     let mut parser = CueParser::new(CueFormat::Ass);
     let mut timeline = CueTimeline::default();
     let mut clock = ClipClock::default();
-    let mut shown = [String::new(), String::new()];
+    let mut shown = vec![[String::new(), String::new()]; job.scripts.len().max(1)];
     let mut read_any = false;
     let mut write_reported = false;
     let mut tick = tokio::time::interval(REFRESH);
@@ -307,9 +358,17 @@ async fn run(job: LiveSubsJob) {
                         // not read is logged (the film airs without its subtitles).
                         if !ok && !read_any && cues.is_empty() {
                             let line = tail.trim().lines().next_back().unwrap_or("ffmpeg");
-                            log(failed(
-                                Msg::error("source_message").arg("detail", redact_urls(line)),
-                            ));
+                            let detail =
+                                Msg::error("source_message").arg("detail", redact_urls(line));
+                            // A web source is read twice (the clip and the sidecar); a host
+                            // that allows one connection per link refuses the second.
+                            log(if job.sidecar.web_source {
+                                Msg::new("log.subtitles_second_reader_refused")
+                                    .arg("title", &job.title)
+                                    .arg_msg("error", detail)
+                            } else {
+                                failed(detail)
+                            });
                         }
                         cues
                     }
@@ -325,17 +384,31 @@ async fn run(job: LiveSubsJob) {
                 if job.seg.state() != SegmenterState::Running {
                     break;
                 }
-                let t = clock.observe(job.seg.out_time_s(), Instant::now()) + FILTER_LEAD_S;
+                let t = clock.observe(job.seg.out_time_s(), Instant::now()) + job.lead_s;
                 timeline.forget_before(t - 10.0);
-                let lines = job.layout.lines(&timeline.text_at(t));
-                if lines != shown {
+                let text = timeline.text_at(t);
+                let slot = slot_for(script_of(&text), &job.scripts).min(shown.len() - 1);
+                let mut wanted = vec![[String::new(), String::new()]; shown.len()];
+                wanted[slot] = job.layout.lines(&text);
+                // The slots that change, the emptied ones first.
+                let mut changes: Vec<(usize, [String; 2])> = wanted
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, w)| *w != &shown[*i])
+                    .map(|(i, w)| (i, w.clone()))
+                    .collect();
+                changes.sort_by_key(|(i, _)| *i == slot);
+                if !changes.is_empty() {
                     let dir = job.dir.clone();
-                    let next = lines.clone();
-                    let result = tokio::task::spawn_blocking(move || write_lines(&dir, &next))
-                        .await
-                        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                    let result = tokio::task::spawn_blocking(move || {
+                        changes
+                            .iter()
+                            .try_for_each(|(i, lines)| write_slot(&dir, *i, lines))
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
                     match result {
-                        Ok(()) => shown = lines,
+                        Ok(()) => shown = wanted,
                         Err(e) if !write_reported => {
                             write_reported = true;
                             log(failed(Msg::text(e)));

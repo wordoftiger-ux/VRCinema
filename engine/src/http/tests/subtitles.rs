@@ -235,8 +235,8 @@ async fn subtitles_from_an_addon_are_listed_chosen_downloaded_and_offset() {
     assert_eq!(subs[2]["lang"], "eng");
     let pol = subs[1]["id"].as_str().unwrap().to_string();
     assert!(pol.starts_with("addon:a"), "{pol}");
-    // The file's own English text comes first (embedded text in a preferred language).
-    assert_eq!(tracks["autoSubtitle"], 0);
+    // Language first: the addon's Polish beats the file's own English text ("pl, en").
+    assert_eq!(tracks["autoSubtitle"], json!(pol));
     assert_eq!(tracks["chosenSubtitle"], Value::Null);
     assert_eq!(tracks["subtitleOffsetMs"], 0);
     // The film was asked by its file name or title (and the addon's answer is kept).

@@ -655,6 +655,11 @@ pub async fn run(
         client: Arc::clone(&addon_client),
         dir: config.data_dir.join(SUBTITLES_DIR),
     };
+    // The subtitles kept for items that are gone (deleted, purged from the history).
+    {
+        let (dir, db) = (addon_subtitles.dir.clone(), Arc::clone(&db));
+        tokio::task::spawn_blocking(move || crate::addons::subtitles::sweep_cache(&dir, &db));
+    }
     let (handle, engine_task) = if start_channel {
         let (handle, task, swapper) = start_channel_loop(
             &config,
