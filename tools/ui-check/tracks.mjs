@@ -1,7 +1,8 @@
 // Browser check of the audio and subtitle choice (spec 2026-11-22-viewer-and-tracks §4): the
 // queue row's "Audio and subtitles…" dialog, the player bar's button for the film on air, the
 // route each change posts and the preferred languages in Settings → Advanced, in headless Brave
-// against the fake engine.
+// against the fake engine. Also the subtitle addons' files in the Subtitles list (asked when the
+// dialog opens) and the sync offset buttons of text subtitles (spec 2026-11-29 §B).
 //
 //   PLAYWRIGHT_CORE=<path to playwright-core/index.mjs> node tools/ui-check/tracks.mjs <shots dir> [port]
 
@@ -77,9 +78,18 @@ try {
   await page.locator('[role=menuitem]', { hasText: 'Audio and subtitles…' }).click();
   await page.waitForSelector('[data-dialog=tracks]', { timeout: 4000 }).catch(async (e) => { await page.screenshot({ path: join(shots, 'debug.png') }); throw e; });
   const audio = await page.$$eval('select[name=audio] option', (o) => o.map((x) => x.textContent));
-  const subs = await page.$$eval('select[name=subtitle] option', (o) => o.map((x) => x.textContent));
   check(audio.join('|') === 'Auto (Polish · AAC 2.0)|English · AC3 5.1|Polish · AAC 2.0', 'audio options: auto says what it picks, then each track', audio);
-  check(subs.join('|') === 'Auto (Polish · PGS)|Off|Polish · PGS|English (forced) · SRT|Track 3 · ASS', 'subtitle options: auto, off, each track', subs);
+  // The subtitle addons are asked when the dialog opens; their files join the list.
+  await waitFor(async () => (await call('/__test/requests')).some((r) => /\/items\/\d+\/addon-subtitles$/.test(r.path) && r.method === 'POST'), 'the dialog asks the subtitle addons');
+  await page.waitForSelector('select[name=subtitle] option[data-source=addon]', { state: 'attached' });
+  const subs = await page.$$eval('select[name=subtitle] option', (o) => o.map((x) => x.textContent));
+  check(
+    subs.join('|') ===
+      'Auto (Polish · from the file · PGS)|Off|Polish · from the file · PGS|English (forced) · from the file · SRT|Track 3 · from the file · ASS|Polish · OpenSubtitles v3|English · OpenSubtitles v3',
+    "subtitle options: auto, off, the file's own then the addon's, each with its source",
+    subs,
+  );
+  check(!(await page.$('[data-subtitle-offset]')), 'no offset buttons for picture subtitles (the automatic choice is PGS)');
   await page.selectOption('select[name=subtitle]', '-1');
   await waitFor(async () => (await posts()).length === 1, 'the change posts');
   const first = (await posts())[0];
@@ -93,13 +103,45 @@ try {
   await waitFor(async () => (await posts()).length === 3, 'auto posts');
   check((await posts())[2].body.audio === null, 'Auto posts null');
   await page.screenshot({ path: join(shots, 'tracks-dialog.png') });
+
+  // An addon's file: posted by its id; text subtitles get the offset buttons.
+  await page.selectOption('select[name=subtitle]', 'addon:a0123456789ab');
+  await waitFor(async () => (await posts()).length === 4, 'the addon choice posts');
+  check((await posts())[3].body.subtitle === 'addon:a0123456789ab', 'the addon subtitles post their id', (await posts())[3].body);
+  await page.waitForSelector('[data-subtitle-offset]');
+  check((await page.textContent('[data-offset-value]')).includes('Subtitle timing: 0 s'), 'the offset starts at 0 s');
+  check(await page.isDisabled('[data-offset=reset]'), 'reset is off at 0 s');
+  const labels = await page.$$eval('[data-subtitle-offset] button', (b) => b.map((x) => x.textContent));
+  check(labels.join('|') === '−0.5 s|+0.5 s|Reset', 'the offset buttons: −0.5 s, +0.5 s, reset', labels);
+  await page.click('[data-offset=later]');
+  await waitFor(async () => (await posts()).length === 5, 'later posts');
+  check((await posts())[4].body.subtitleOffsetMs === 500 && Object.keys((await posts())[4].body).length === 1, '+0.5 s posts only the offset', (await posts())[4].body);
+  await waitFor(async () => (await page.textContent('[data-offset-value]')).includes('+0.5 s'), 'the offset shows +0.5 s');
+  await page.click('[data-offset=earlier]');
+  await waitFor(async () => (await posts()).length === 6, 'earlier posts');
+  await page.click('[data-offset=earlier]');
+  await waitFor(async () => (await posts()).length === 7, 'earlier again posts');
+  check((await posts())[6].body.subtitleOffsetMs === -500, 'two steps earlier is −0.5 s', (await posts())[6].body);
+  await waitFor(async () => (await page.textContent('[data-offset-value]')).includes('−0.5 s'), 'the offset shows −0.5 s');
+  await page.screenshot({ path: join(shots, 'tracks-offset.png') });
+  await page.click('[data-offset=reset]');
+  await waitFor(async () => (await posts()).length === 8, 'reset posts');
+  check((await posts())[7].body.subtitleOffsetMs === 0, 'reset posts 0');
+  // Picture subtitles of the file: no offset.
+  await page.selectOption('select[name=subtitle]', '0');
+  await waitFor(async () => (await posts()).length === 9, 'the file stream posts');
+  check((await posts())[8].body.subtitle === 0, 'a stream of the file posts its number');
+  await waitFor(async () => !(await page.$('[data-subtitle-offset]')), 'the offset buttons go with picture subtitles');
+  check(true, 'no offset for picture subtitles');
+  // The focus was on a button that went with the offset block: back into the dialog to close it.
+  await page.focus('select[name=subtitle]');
   await page.keyboard.press('Escape');
 
   // The film on air: the button, and the toast of the restart.
   await page.click('[data-tracks-button]');
   await page.waitForSelector('[data-dialog=tracks]');
   await page.selectOption('select[name=audio]', '1');
-  await waitFor(async () => (await posts()).length === 4, 'the on-air change posts');
+  await waitFor(async () => (await posts()).length === 10, 'the on-air change posts');
   await waitFor(async () => (await page.textContent('body')).includes('restarts from its position'), 'the toast says the film restarts');
   check(true, 'the film on air restarts from its position');
   await page.screenshot({ path: join(shots, 'tracks-on-air.png') });

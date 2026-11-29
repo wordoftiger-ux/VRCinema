@@ -37,6 +37,7 @@ semver = { version = "1.0", features = ["serde"] }
 qrcode = { version = "0.14.1", default-features = false }
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+flate2 = "1.1.10"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 tower = { version = "0.5.3", features = ["util"] }
 

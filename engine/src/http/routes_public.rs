@@ -431,6 +431,8 @@ async fn post_title_request(state: AppState, ctx: Ctx, body: Value) -> ApiResult
             requester_key_hash: viewer.key_hash.clone(),
         })
     })?;
+    // The title is kept apart too: the link the owner picks replaces the title address.
+    let _ = state.with_db(|c| crate::db::queue::set_item_meta(c, item.id, type_, id));
     // The catalog's poster stays with the request (it is kept when the owner picks a source).
     if let Some(poster) = poster.filter(|p| crate::db::is_public_thumbnail(p)) {
         let _ = state.with_db(|c| crate::db::set_thumbnail(c, item.id, &poster));

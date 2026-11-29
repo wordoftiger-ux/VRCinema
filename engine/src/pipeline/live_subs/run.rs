@@ -53,12 +53,25 @@ pub struct Sidecar {
 /// a clip starting at film second `start_at_s`. Its cues come out as ASS on stdout, each one
 /// as soon as it is read.
 pub fn sidecar_args(input: &StreamInput, index: u32, start_at_s: f64) -> Sidecar {
+    sidecar_args_offset(input, index, start_at_s, 0.0)
+}
+
+/// [`sidecar_args`] with the owner's sync offset (`offset_s`, positive: later): the cue
+/// timeline is moved by it (and, for a later one, read that much further back so the cue on
+/// screen at the clip's start is there).
+pub fn sidecar_args_offset(
+    input: &StreamInput,
+    index: u32,
+    start_at_s: f64,
+    offset_s: f64,
+) -> Sidecar {
     let start_at_s = if start_at_s.is_finite() {
         start_at_s.max(0.0)
     } else {
         0.0
     };
-    let from = (start_at_s - PREROLL_S).max(0.0);
+    let offset_s = if offset_s.is_finite() { offset_s } else { 0.0 };
+    let from = (start_at_s - PREROLL_S - offset_s.max(0.0)).max(0.0);
     let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
         .iter()
         .map(OsString::from)
@@ -95,7 +108,7 @@ pub fn sidecar_args(input: &StreamInput, index: u32, start_at_s: f64) -> Sidecar
     }
     Sidecar {
         args,
-        shift_s: start_at_s - from,
+        shift_s: start_at_s - from - offset_s,
     }
 }
 

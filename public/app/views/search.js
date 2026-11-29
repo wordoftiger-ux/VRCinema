@@ -94,7 +94,7 @@ function SearchPage() {
 
 // ---------- The sources ----------
 
-function Source({ stream, forItem, poster }) {
+function Source({ stream, forItem, poster, meta }) {
   const [busy, setBusy] = useState(false);
   const run = async (job) => {
     if (busy) return;
@@ -107,8 +107,8 @@ function Source({ stream, forItem, poster }) {
       setBusy(false);
     }
   };
-  const add = () => run(async () => showToast(t('queue.added_one', { title: (await addLink(stream.url, poster)).title }), 'info'));
-  const next = () => run(async () => showToast(t('history.play_next_done', { title: (await addLinkNext(stream.url, poster)).title }), 'info'));
+  const add = () => run(async () => showToast(t('queue.added_one', { title: (await addLink(stream.url, poster, meta)).title }), 'info'));
+  const next = () => run(async () => showToast(t('history.play_next_done', { title: (await addLinkNext(stream.url, poster, meta)).title }), 'info'));
   const use = () =>
     run(async () => {
       await chooseSource(forItem, stream.url, poster);
@@ -178,7 +178,7 @@ function Sources({ type, id, forItem, poster }) {
               : a.state === 'error'
                 ? html`<p class="src-fail">${t('addons.no_answer', { name: a.name })}</p>`
                 : a.streams.length
-                  ? html`<ul class="src-list">${a.streams.map((s, i) => html`<${Source} key=${`${i}-${s.url}`} stream=${s} forItem=${forItem} poster=${poster} />`)}</ul>`
+                  ? html`<ul class="src-list">${a.streams.map((s, i) => html`<${Source} key=${`${i}-${s.url}`} stream=${s} forItem=${forItem} poster=${poster} meta=${{ type, id }} />`)}</ul>`
                   : a.hidden
                     ? null
                     : html`<p class="src-fail">${t('search.addon_empty', { name: a.name })}</p>`}

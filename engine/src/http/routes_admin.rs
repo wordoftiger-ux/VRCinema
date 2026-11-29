@@ -358,6 +358,7 @@ async fn add_item(State(state): State<AppState>, JsonBody(body): JsonBody) -> Ap
         })?;
         item_id = Some(item.id);
         remember_poster(&state, item.id, &body);
+        remember_meta(&state, item.id, &body);
         1
     };
     state.send_command(Command::QueueChanged);
@@ -368,6 +369,16 @@ async fn add_item(State(state): State<AppState>, JsonBody(body): JsonBody) -> Ap
             None => json!({ "added": added, "title": meta.title }),
         },
     ))
+}
+
+/// Keeps the catalog title the window sends with an add from Search (`meta: {type, id}`), so
+/// the subtitle addons can be asked for it; anything else is ignored.
+fn remember_meta(state: &AppState, id: i64, body: &Value) {
+    if let Some(meta) = body.get("meta")
+        && let Ok((type_, meta_id)) = super::routes_addons::title_ref(meta)
+    {
+        let _ = state.with_db(|c| crate::db::queue::set_item_meta(c, id, type_, meta_id));
+    }
 }
 
 /// Keeps the catalog poster the window sends with an add (`poster`) as the item's picture, only
@@ -1022,6 +1033,9 @@ async fn choose_source(
     {
         return Err(not_title_request());
     }
+    // The title the viewer asked for stays with the item (the subtitle addons are asked by it).
+    let title = crate::addons::parse_title_source(&item.source_url)
+        .map(|(t, i)| (t.to_string(), i.to_string()));
     let url = owner_link(&state, body.get("url").and_then(Value::as_str))?;
     let meta = state
         .resolver
@@ -1039,6 +1053,9 @@ async fn choose_source(
         return Err(not_title_request());
     }
     remember_poster(&state, id, &body);
+    if let Some((type_, meta_id)) = title {
+        let _ = state.with_db(|c| crate::db::queue::set_item_meta(c, id, &type_, &meta_id));
+    }
     state.send_command(Command::QueueChanged);
     Ok(ok())
 }

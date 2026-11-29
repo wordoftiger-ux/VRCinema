@@ -2,12 +2,15 @@
 // with two selects, "Audio" and "Subtitles", opened from a queue row's menu and from the button
 // in the player bar for the film on air. "Auto" is first and says what it picks; the choice is
 // sent as soon as a select changes. The film on air restarts from its position (a toast says so).
+// The Subtitles list has the film's own streams and the subtitle addons' files (spec 2026-11-29
+// §B, asked again when the dialog opens); text subtitles can be moved in half-second steps.
 
+import { useEffect } from '/static/vendor/hooks.mjs';
 import { html } from '../html.js';
 import { lang, t } from '../i18n.js';
 import { Icon } from '../icons.js';
 import { openDialog } from './dialog.js';
-import { channel, queue, setTracks, showToast } from '../store.js';
+import { channel, listAddonSubtitles, queue, setTracks, showToast } from '../store.js';
 
 /** 3-letter codes of the files (both the bibliographic and the terminology ones) to 2-letter ones. */
 const TWO = {
@@ -35,8 +38,24 @@ export function languageName(code) {
   }
 }
 
-/** `Polish · AC3 5.1` / `English (forced) · PGS` / `Track 2 · AAC`: how a track is listed. */
+/**
+ * How subtitles are listed: `Polish · from the file · SRT`, `English (forced) · from the file · PGS`
+ * (the film's own) or `Polish · OpenSubtitles v3` (a subtitle addon's).
+ */
+export function subtitleLabel(s) {
+  if (s.source === 'addon') return `${languageName(s.lang) || s.lang || '?'} · ${s.addon}`;
+  const name = languageName(s.lang) || t('tracks.track_n', { n: s.index + 1 });
+  const forced = s.forced ? ` (${t('tracks.forced')})` : '';
+  const codec = SUB_CODECS[s.codec] ?? String(s.codec ?? '').toUpperCase();
+  return [`${name}${forced}`, t('tracks.from_file'), codec].filter(Boolean).join(' · ');
+}
+
+/** The value of a subtitles option: the stream number of the film's own, `addon:<key>` of an addon's. */
+const subValue = (s) => s.id ?? String(s.index);
+
+/** `Polish · AC3 5.1` / `Track 2 · AAC`: how a track is listed (subtitles: [`subtitleLabel`]). */
 export function trackLabel(track, kind) {
+  if (kind === 'subtitles') return subtitleLabel(track);
   const name = languageName(track.lang) || t('tracks.track_n', { n: track.index + 1 });
   const forced = kind === 'subtitles' && track.forced ? ` (${t('tracks.forced')})` : '';
   const codec = (kind === 'audio' ? AUDIO_CODECS : SUB_CODECS)[track.codec] ?? String(track.codec ?? '').toUpperCase();
@@ -46,7 +65,7 @@ export function trackLabel(track, kind) {
 
 /** The first option of a select: `Auto (Polish · AC3 5.1)`. */
 function autoLabel(list, index, kind) {
-  const track = index == null ? null : list.find((x) => x.index === index);
+  const track = index == null ? null : list.find((x) => (kind === 'subtitles' ? subValue(x) === String(index) : x.index === index));
   return track ? t('tracks.auto', { what: trackLabel(track, kind) }) : t('tracks.auto_none');
 }
 
@@ -79,23 +98,65 @@ function Select({ name, label, value, auto, options, onChange }) {
     </label>`;
 }
 
+/** `+0.5 s` / `−1 s` / `0 s`: a shift in ms as shown. */
+function seconds(ms) {
+  let n;
+  try {
+    n = new Intl.NumberFormat(lang.value, { signDisplay: 'exceptZero', maximumFractionDigits: 1 }).format(ms / 1000);
+  } catch {
+    n = String(ms / 1000);
+  }
+  return t('tracks.seconds', { n: n.replace('-', '−') });
+}
+
+/** The subtitles the film airs with (the owner's or the automatic choice), when they are text: they can be shifted. */
+function textSubtitle(tr) {
+  const v = tr.chosenSubtitle ?? tr.autoSubtitle;
+  if (v == null || v === -1) return null;
+  const s = tr.subtitles.find((x) => subValue(x) === String(v));
+  return s && (s.source === 'addon' || s.kind === 'text') ? s : null;
+}
+
+/** The sync offset of text subtitles: half a second earlier or later, or none. */
+function Offset({ item, tr }) {
+  const off = tr.subtitleOffsetMs ?? 0;
+  const set = (ms) => choose(item, { subtitleOffsetMs: ms });
+  return html`
+    <div class="dialog-field" data-subtitle-offset>
+      <span data-offset-value>${t('tracks.offset', { value: seconds(off) })}</span>
+      <span class="dialog-field-row">
+        <button type="button" class="btn" data-offset="earlier" title=${t('tracks.offset_earlier')} aria-label=${t('tracks.offset_earlier')}
+          onClick=${() => set(off - 500)}>${seconds(-500)}</button>
+        <button type="button" class="btn" data-offset="later" title=${t('tracks.offset_later')} aria-label=${t('tracks.offset_later')}
+          onClick=${() => set(off + 500)}>${seconds(500)}</button>
+        <button type="button" class="btn" data-offset="reset" disabled=${off === 0} onClick=${() => set(0)}>${t('tracks.offset_reset')}</button>
+      </span>
+      <span class="dialog-note">${t('tracks.offset_hint')}</span>
+    </div>`;
+}
+
 function TracksBody({ id }) {
   const item = panelItem(id);
   const tr = item?.tracks;
+  // The subtitle addons are asked again each time the dialog opens (a film from the catalog).
+  useEffect(() => {
+    listAddonSubtitles(id);
+  }, [id]);
   if (!tr) return html`<p class="dialog-note" data-tracks-unread>${t('tracks.unread')}</p>`;
   const audioValue = tr.chosenAudio == null ? '' : String(tr.chosenAudio);
-  const subValue = tr.chosenSubtitle == null ? '' : String(tr.chosenSubtitle);
+  const chosenSub = tr.chosenSubtitle == null ? '' : String(tr.chosenSubtitle);
   return html`
     <div class="dialog-fields" data-dialog="tracks">
       <${Select} name="audio" label=${t('tracks.audio')} value=${audioValue} auto=${autoLabel(tr.audio, tr.autoAudio, 'audio')}
         options=${tr.audio.map((a) => html`<option value=${String(a.index)}>${trackLabel(a, 'audio')}</option>`)}
         onChange=${(v) => choose(item, { audio: v === '' ? null : Number(v) })} />
-      <${Select} name="subtitle" label=${t('tracks.subtitles')} value=${subValue} auto=${autoLabel(tr.subtitles, tr.autoSubtitle, 'subtitles')}
+      <${Select} name="subtitle" label=${t('tracks.subtitles')} value=${chosenSub} auto=${autoLabel(tr.subtitles, tr.autoSubtitle, 'subtitles')}
         options=${[
           html`<option value="-1">${t('tracks.off')}</option>`,
-          ...tr.subtitles.map((s) => html`<option value=${String(s.index)}>${trackLabel(s, 'subtitles')}</option>`),
+          ...tr.subtitles.map((s) => html`<option value=${subValue(s)} data-source=${s.source ?? 'file'}>${subtitleLabel(s)}</option>`),
         ]}
-        onChange=${(v) => choose(item, { subtitle: v === '' ? null : Number(v) })} />
+        onChange=${(v) => choose(item, { subtitle: v === '' ? null : v.startsWith('addon:') ? v : Number(v) })} />
+      ${textSubtitle(tr) ? html`<${Offset} item=${item} tr=${tr} />` : null}
     </div>
     <p class="dialog-note">${t('tracks.hint')}</p>`;
 }

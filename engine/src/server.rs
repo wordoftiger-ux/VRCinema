@@ -291,6 +291,8 @@ fn build_resolver(
 
 /// The folder of `DATA_DIR` for films yt-dlp downloads before they air (emptied at start).
 pub const TEMP_DIR: &str = "temp";
+/// The subtitle addons' files, per item (`subtitles/<item id>/<key>.srt`).
+pub const SUBTITLES_DIR: &str = "subtitles";
 
 /// The folder of `DATA_DIR` every child process runs in (emptied at start).
 pub const WORK_DIR: &str = "work";
@@ -376,6 +378,7 @@ async fn start_channel_loop(
     capture: &Arc<crate::capture::CaptureRegistry>,
     loading: &crate::pipeline::loading::LoadStages,
     torrents: &Arc<crate::torrent::hub::TorrentHub>,
+    addon_subtitles: &crate::addons::subtitles::SubtitleSource,
 ) -> anyhow::Result<(EngineHandle, EngineTask, Arc<SlateSwapper>)> {
     shared_log(Msg::new("log.generating_slates"));
     remove_swapped_slate_sets(&config.data_dir.join("slates"));
@@ -424,6 +427,7 @@ async fn start_channel_loop(
         let capture = Arc::clone(capture);
         let loading = loading.clone();
         let torrents = Arc::clone(torrents);
+        let addon_subtitles = addon_subtitles.clone();
         move || {
             let boxed_log = || -> LogFn {
                 let l = Arc::clone(&shared_log);
@@ -451,7 +455,8 @@ async fn start_channel_loop(
             })
             .with_downloads(downloads.clone())
             .with_capture(Arc::clone(&capture))
-            .with_loading(loading.clone());
+            .with_loading(loading.clone())
+            .with_addon_subtitles(addon_subtitles.clone());
             let mut options = ChannelOptions::new(
                 MAIN_CHANNEL_ID,
                 Arc::clone(&db),
@@ -642,6 +647,14 @@ pub async fn run(
     });
     // What the start of a film is doing, for the panel's "Now loading".
     let loading = crate::pipeline::loading::LoadStages::default();
+    // The addons, asked by the routes and (for their subtitles) by the clips.
+    let addon_client = Arc::new(crate::addons::AddonClient::new(Arc::new(
+        crate::addons::ReqwestAddonHttp::new()?,
+    )));
+    let addon_subtitles = crate::addons::subtitles::SubtitleSource {
+        client: Arc::clone(&addon_client),
+        dir: config.data_dir.join(SUBTITLES_DIR),
+    };
     let (handle, engine_task) = if start_channel {
         let (handle, task, swapper) = start_channel_loop(
             &config,
@@ -658,6 +671,7 @@ pub async fn run(
             &capture,
             &loading,
             &torrents,
+            &addon_subtitles,
         )
         .await?;
         slates = Some(swapper);
@@ -736,9 +750,8 @@ pub async fn run(
         .with_capture(Arc::clone(&capture))
         .with_loading(loading.clone())
         .with_thumbs(config.data_dir.join("thumbs"), config.ffmpeg_path.clone())
-        .with_addons(Arc::new(crate::addons::AddonClient::new(Arc::new(
-            crate::addons::ReqwestAddonHttp::new()?,
-        ))))
+        .with_addons(Arc::clone(&addon_client))
+        .with_subtitles_dir(addon_subtitles.dir.clone())
         .with_torrents(torrents)
         .with_ctl_token(&ctl_token)
         .with_bound_port(listener.local_addr()?.port());

@@ -14,6 +14,8 @@ use serde_json::Value;
 
 use crate::i18n::Msg;
 
+pub mod subtitles;
+
 #[cfg(test)]
 mod tests;
 
@@ -74,6 +76,17 @@ impl From<AddonError> for Msg {
 #[async_trait]
 pub trait AddonHttp: Send + Sync {
     async fn get_json(&self, url: &str, timeout: Duration) -> Result<Value, AddonError>;
+
+    /// The bytes of a file (a subtitle file), at most `max`; a larger one is `addon_invalid`,
+    /// so is one whose address ends up other than https after redirects.
+    async fn get_bytes(
+        &self,
+        _url: &str,
+        _timeout: Duration,
+        _max: usize,
+    ) -> Result<Vec<u8>, AddonError> {
+        Err(AddonError::unreachable())
+    }
 }
 
 pub struct ReqwestAddonHttp {
@@ -122,6 +135,42 @@ impl AddonHttp for ReqwestAddonHttp {
             body.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&body).map_err(|_| AddonError::invalid())
+    }
+
+    async fn get_bytes(
+        &self,
+        url: &str,
+        timeout: Duration,
+        max: usize,
+    ) -> Result<Vec<u8>, AddonError> {
+        let mut response = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|_| AddonError::unreachable())?;
+        if !response.status().is_success() {
+            return Err(AddonError::unreachable());
+        }
+        if response.url().scheme() != "https" {
+            return Err(AddonError::invalid());
+        }
+        if response.content_length().is_some_and(|n| n > max as u64) {
+            return Err(AddonError::invalid());
+        }
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| AddonError::unreachable())?
+        {
+            if body.len() + chunk.len() > max {
+                return Err(AddonError::invalid());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 }
 

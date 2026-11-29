@@ -453,9 +453,21 @@ export async function undoRemoval(undo) {
 export const trimItem = (itemId, inS, outS) =>
   mutate(() => api('POST', `${PANEL}/trim`, { itemId, inS, outS }));
 
+/** Asks the subtitle addons for a video's subtitles again (when its Subtitles list opens); resolves to the answer or null. */
+export async function listAddonSubtitles(itemId) {
+  try {
+    const answer = await api('POST', `${PANEL}/items/${itemId}/addon-subtitles`, {}, { timeoutMs: 30000 });
+    if (answer?.listed) refreshPanel();
+    return answer;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The audio track and subtitles of a video: `{audio}` (a stream number or null: automatic) and/or
- * `{subtitle}` (a number, -1: off, null: automatic). Resolves to `{tracks, restart}` or null.
+ * `{subtitle}` (a number, -1: off, null: automatic, `addon:<key>`: a subtitle addon's file) and/or
+ * `{subtitleOffsetMs}` (the sync offset). Resolves to `{tracks, restart}` or null.
  */
 export async function setTracks(itemId, choice) {
   try {
@@ -490,9 +502,13 @@ export const approveList = (list) => decideList(list, 'approve');
 export const rejectList = (list) => decideList(list, 'reject');
 
 /** Adds a link (a video or a playlist): resolves to `{added, title}`, throws `ApiError`. */
-export async function addLink(url, poster = null) {
+export async function addLink(url, poster = null, meta = null) {
+  const body = { url };
+  if (poster) body.poster = poster;
+  // The catalog title it was found as (Search): the subtitle addons are asked by it.
+  if (meta?.type && meta?.id) body.meta = { type: meta.type, id: meta.id };
   try {
-    return await api('POST', `${PANEL}/items`, poster ? { url, poster } : { url }, { timeoutMs: 180000 });
+    return await api('POST', `${PANEL}/items`, body, { timeoutMs: 180000 });
   } finally {
     refreshPanel();
   }
@@ -501,8 +517,8 @@ export async function addLink(url, poster = null) {
 // ---------- Titles from the addons ----------
 
 /** Adds `url` to the queue and puts it first in line: resolves to `{added, title}`, throws `ApiError`. */
-export async function addLinkNext(url, poster = null) {
-  const added = await addLink(url, poster);
+export async function addLinkNext(url, poster = null, meta = null) {
+  const added = await addLink(url, poster, meta);
   await refreshPanel();
   if (Number.isInteger(added?.itemId)) await api('POST', `${PANEL}/play-next`, { itemId: added.itemId });
   refreshPanel();

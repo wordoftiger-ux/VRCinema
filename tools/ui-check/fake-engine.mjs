@@ -539,22 +539,32 @@ torrent`, torrent: true });
 
   /** The items with their pictures (scenario `thumbs`). */
   // Scenario `tracks`: true gives every listed item the panel's `tracks` (two audio, three subtitle streams; the choice is kept per id by POST …/items/{id}/tracks).
+  // POST …/items/{id}/addon-subtitles adds two subtitle addon files to that item's list (spec 2026-11-29 §B); the sync offset is kept with the choice.
   const TRACKS = {
     audio: [
       { index: 0, lang: 'eng', title: '', codec: 'ac3', channels: 6, default: true },
       { index: 1, lang: 'pol', title: '', codec: 'aac', channels: 2, default: false },
     ],
     subtitles: [
-      { index: 0, lang: 'pol', title: '', codec: 'hdmv_pgs_subtitle', kind: 'image', forced: false, default: false },
-      { index: 1, lang: 'eng', title: '', codec: 'subrip', kind: 'text', forced: true, default: false },
-      { index: 2, lang: '', title: '', codec: 'ass', kind: 'text', forced: false, default: false },
+      { index: 0, lang: 'pol', title: '', codec: 'hdmv_pgs_subtitle', kind: 'image', forced: false, default: false, source: 'file', id: '0' },
+      { index: 1, lang: 'eng', title: '', codec: 'subrip', kind: 'text', forced: true, default: false, source: 'file', id: '1' },
+      { index: 2, lang: '', title: '', codec: 'ass', kind: 'text', forced: false, default: false, source: 'file', id: '2' },
     ],
   };
+  const ADDON_SUBS = [
+    { id: 'addon:a0123456789ab', source: 'addon', addon: 'OpenSubtitles v3', lang: 'pol', title: '', kind: 'text' },
+    { id: 'addon:a0123456789cd', source: 'addon', addon: 'OpenSubtitles v3', lang: 'eng', title: '', kind: 'text' },
+  ];
   const choices = new Map();
+  const addonListed = new Set();
   const withTracks = (i) => {
     if (!s.tracks) return { ...i, tracks: null };
     const c = choices.get(i.id) ?? {};
-    return { ...i, tracks: { ...TRACKS, chosenAudio: c.audio ?? null, chosenSubtitle: c.subtitle ?? null, autoAudio: 1, autoSubtitle: 0 } };
+    const subtitles = addonListed.has(i.id) ? [...TRACKS.subtitles, ...ADDON_SUBS] : TRACKS.subtitles;
+    return {
+      ...i,
+      tracks: { ...TRACKS, subtitles, chosenAudio: c.audio ?? null, chosenSubtitle: c.subtitle ?? null, autoAudio: 1, autoSubtitle: 0, subtitleOffsetMs: c.offset ?? 0 },
+    };
   };
   const withThumbs = (items) => items.map((i) => ({ ...withTracks(i), thumb: s.thumbs?.[i.id] ?? null }));
 
@@ -1655,12 +1665,19 @@ torrent`, torrent: true });
       });
       return res.end(csv ? 'started,ended,duration_s,title\r\n' : JSON.stringify(s.journal));
     }
+    const addonSubsRoute = path.match(/^[/]api[/]admin[/]channels[/]main[/]items[/]([0-9]+)[/]addon-subtitles$/);
+    if (addonSubsRoute && req.method === 'POST') {
+      const id = Number(addonSubsRoute[1]);
+      if (s.tracks) addonListed.add(id);
+      return json(res, 200, { tracks: withTracks({ id }).tracks, listed: Boolean(s.tracks) });
+    }
     const tracksRoute = path.match(/^[/]api[/]admin[/]channels[/]main[/]items[/]([0-9]+)[/]tracks$/);
     if (tracksRoute && req.method === 'POST') {
       const id = Number(tracksRoute[1]);
       const c = { ...(choices.get(id) ?? {}) };
       if ('audio' in (payload ?? {})) c.audio = payload.audio;
       if ('subtitle' in (payload ?? {})) c.subtitle = payload.subtitle;
+      if ('subtitleOffsetMs' in (payload ?? {})) c.offset = payload.subtitleOffsetMs;
       choices.set(id, c);
       return json(res, 200, { tracks: withTracks({ id }).tracks, restart: id === 7 && s.playing === 'film' && !s.paused });
     }

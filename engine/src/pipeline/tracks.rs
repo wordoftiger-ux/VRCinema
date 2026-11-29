@@ -3,6 +3,7 @@
 //! preferred languages of Settings → Advanced. Subtitles are always burned in (VRChat players
 //! cannot show selectable ones).
 
+use crate::addons::subtitles::{AddonSubtitle, auto_addon};
 use crate::pipeline::probe::{AudioTrack, SubtitleKind, SubtitleTrack};
 
 /// `subtitle_track` of an item: the owner turned the subtitles off.
@@ -142,6 +143,53 @@ pub fn choose_subtitle(
         .or_else(|| auto_subtitle(tracks, prefs))
 }
 
+/// The subtitles a film airs with: one of its own streams or an addon's file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SubtitlePick<'a> {
+    File(u32),
+    Addon(&'a AddonSubtitle),
+}
+
+/// The subtitles chosen without the owner, among the film's own and the addons' (spec
+/// 2026-11-29 §B): the film's own text in a preferred language ([`auto_subtitle`]), else an
+/// addon's in a preferred language ([`auto_addon`]), else the film's own picture subtitles in
+/// a preferred language, else none.
+pub fn auto_subtitle_any<'a>(
+    file: &[SubtitleTrack],
+    addons: &'a [AddonSubtitle],
+    prefs: &[String],
+) -> Option<SubtitlePick<'a>> {
+    let own = auto_subtitle(file, prefs);
+    let own_kind = own.and_then(|i| file.iter().find(|t| t.index == i).map(|t| t.kind));
+    if let (Some(i), Some(SubtitleKind::Text)) = (own, own_kind) {
+        return Some(SubtitlePick::File(i));
+    }
+    auto_addon(addons, prefs)
+        .map(SubtitlePick::Addon)
+        .or(own.map(SubtitlePick::File))
+}
+
+/// The subtitles a film airs with: off when the owner turned them off, the owner's addon
+/// subtitles or stream when still there, else [`auto_subtitle_any`].
+pub fn choose_subtitle_any<'a>(
+    file: &[SubtitleTrack],
+    addons: &'a [AddonSubtitle],
+    prefs: &[String],
+    choice: Option<i64>,
+    addon_choice: Option<&str>,
+) -> Option<SubtitlePick<'a>> {
+    if choice == Some(SUBTITLES_OFF) {
+        return None;
+    }
+    if let Some(sub) = addon_choice.and_then(|k| addons.iter().find(|s| s.key == k)) {
+        return Some(SubtitlePick::Addon(sub));
+    }
+    choice
+        .and_then(|c| file.iter().find(|t| i64::from(t.index) == c))
+        .map(|t| SubtitlePick::File(t.index))
+        .or_else(|| auto_subtitle_any(file, addons, prefs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +215,72 @@ mod tests {
 
     fn prefs(list: &str) -> Vec<String> {
         lang_list(list)
+    }
+
+    fn addon(key: &str, lang: &str) -> AddonSubtitle {
+        AddonSubtitle {
+            key: key.into(),
+            addon: "Subs".into(),
+            lang: lang.into(),
+            url: format!("https://subs.example/{key}.srt"),
+            title: String::new(),
+        }
+    }
+
+    #[test]
+    fn tracks_auto_prefers_text_of_the_file_then_an_addon_then_a_picture_then_none() {
+        let pol_text = [sub(0, "pol", SubtitleKind::Text, false)];
+        let pol_image = [sub(0, "pol", SubtitleKind::Image, false)];
+        let eng_text = [sub(3, "eng", SubtitleKind::Text, false)];
+        let addons = [addon("a1", "eng"), addon("a2", "pol"), addon("a3", "pol")];
+        let pl = prefs("pl, en");
+        // The film's own text in a preferred language first.
+        assert_eq!(
+            auto_subtitle_any(&pol_text, &addons, &pl),
+            Some(SubtitlePick::File(0))
+        );
+        assert_eq!(
+            auto_subtitle_any(&eng_text, &addons, &pl),
+            Some(SubtitlePick::File(3))
+        );
+        // Then the addons' in a preferred language (the best ranked one), before a picture.
+        assert_eq!(
+            auto_subtitle_any(&pol_image, &addons, &pl),
+            Some(SubtitlePick::Addon(&addons[1]))
+        );
+        assert_eq!(
+            auto_subtitle_any(&[], &addons, &prefs("en")),
+            Some(SubtitlePick::Addon(&addons[0]))
+        );
+        assert_eq!(
+            auto_subtitle_any(&pol_image, &[], &pl),
+            Some(SubtitlePick::File(0))
+        );
+        assert_eq!(auto_subtitle_any(&[], &addons, &prefs("de")), None);
+        assert_eq!(auto_subtitle_any(&pol_text, &addons, &[]), None);
+    }
+
+    #[test]
+    fn tracks_the_owners_addon_choice_wins_and_a_gone_one_falls_back() {
+        let file = [sub(0, "eng", SubtitleKind::Text, false)];
+        let addons = [addon("a1", "pol")];
+        let pl = prefs("en");
+        assert_eq!(
+            choose_subtitle_any(&file, &addons, &pl, None, Some("a1")),
+            Some(SubtitlePick::Addon(&addons[0]))
+        );
+        assert_eq!(
+            choose_subtitle_any(&file, &addons, &pl, None, Some("gone")),
+            Some(SubtitlePick::File(0))
+        );
+        assert_eq!(
+            choose_subtitle_any(&file, &addons, &prefs("pl"), Some(0), None),
+            Some(SubtitlePick::File(0))
+        );
+        assert_eq!(
+            choose_subtitle_any(&file, &addons, &pl, Some(SUBTITLES_OFF), Some("a1")),
+            None
+        );
     }
 
     #[test]

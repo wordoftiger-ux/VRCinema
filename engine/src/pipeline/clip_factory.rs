@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
+use crate::addons::subtitles::SubtitleSource;
 use crate::capture::{
     CaptureInputs, CaptureRegistry, Platform, capture_inputs, fit_filter, is_capture_source,
     redact, sensitive_texts, token_of, x_display,
@@ -28,7 +29,7 @@ use crate::pipeline::ffmpeg_args::{
     height_caps, light_profile,
 };
 use crate::pipeline::live_subs::{
-    self, LiveSubsJob, LiveSubsRun, Sidecar, SubtitleLayout, sidecar_args,
+    self, LiveSubsJob, LiveSubsRun, Sidecar, SubtitleLayout, sidecar_args_offset,
 };
 use crate::pipeline::loading::{LoadStage, LoadStages};
 use crate::pipeline::probe::{
@@ -298,6 +299,8 @@ struct LiveTextStart<'a> {
     index: u32,
     input: &'a StreamInput,
     start_at_s: f64,
+    /// The owner's sync offset (seconds, positive: later).
+    offset_s: f64,
     out_dir: &'a Path,
     /// Height of the converted frame.
     frame_height: u32,
@@ -352,7 +355,7 @@ fn prepare_live_text(d: &ClipFactoryDeps, s: &LiveTextStart<'_>) -> Option<LiveT
     let layout = SubtitleLayout::new(s.frame_height, s.ticker);
     Some(LiveText {
         overlay: layout.filter(&font_name),
-        sidecar: sidecar_args(s.input, s.index, s.start_at_s),
+        sidecar: sidecar_args_offset(s.input, s.index, s.start_at_s, s.offset_s),
         layout,
     })
 }
@@ -365,6 +368,10 @@ pub struct TrackPlan {
     pub audio_stream: u32,
     /// The film's own subtitle stream burned in, and whether it is a picture one.
     pub subtitle: Option<(u32, SubtitleKind)>,
+    /// A subtitle addon's file burned in instead (spec 2026-11-29 §B).
+    pub addon: Option<crate::addons::subtitles::AddonSubtitle>,
+    /// The owner's sync offset of text subtitles (seconds, positive: later).
+    pub offset_s: f64,
     /// The owner turned the subtitles off for this film (no yt-dlp subtitles either).
     pub subtitles_off: bool,
 }
@@ -386,20 +393,36 @@ pub fn track_plan(
     } else {
         0
     };
-    let subtitle = if live {
+    let addons = choice.addon_subs.as_deref().unwrap_or_default();
+    let pick = if live {
         None
     } else {
-        tracks::choose_subtitle(
+        tracks::choose_subtitle_any(
             &info.tracks.subtitles,
+            addons,
             &subtitle_prefs,
             choice.subtitle_track,
+            choice.subtitle_addon.as_deref(),
         )
-        .and_then(|i| info.tracks.subtitles.iter().find(|t| t.index == i))
-        .map(|t| (t.index, t.kind))
+    };
+    let subtitle = match pick {
+        Some(tracks::SubtitlePick::File(i)) => info
+            .tracks
+            .subtitles
+            .iter()
+            .find(|t| t.index == i)
+            .map(|t| (t.index, t.kind)),
+        _ => None,
+    };
+    let addon = match pick {
+        Some(tracks::SubtitlePick::Addon(sub)) => Some(sub.clone()),
+        _ => None,
     };
     TrackPlan {
         audio_stream,
         subtitle,
+        addon,
+        offset_s: choice.subtitle_offset_ms as f64 / 1000.0,
         subtitles_off: choice.subtitle_track == Some(tracks::SUBTITLES_OFF),
     }
 }
@@ -681,6 +704,8 @@ pub struct RealClipFactory {
     capture: Option<Arc<CaptureRegistry>>,
     /// What each film's start is doing (the panel's "Now loading").
     loading: LoadStages,
+    /// The subtitle addons and the cache of their files; `None`: no addon subtitles.
+    addon_subtitles: Option<Arc<SubtitleSource>>,
 }
 
 /// How long a film resolved ahead stays usable (a site's address may expire).
@@ -743,6 +768,83 @@ async fn checked_source(d: &ClipFactoryDeps, item: &QueueItem) -> Result<(String
     Ok((source, viewer))
 }
 
+/// Asks the subtitle addons for the film's subtitles once (when it has a catalog title and
+/// they were never listed): the window's dialog lists them anew.
+async fn list_addon_subtitles(
+    source: Option<&SubtitleSource>,
+    d: &ClipFactoryDeps,
+    item: &QueueItem,
+    inputs: &[StreamInput],
+) {
+    let Some(source) = source else {
+        return;
+    };
+    let (listed, prefs) = {
+        let conn = d.db.lock().unwrap_or_else(PoisonError::into_inner);
+        let listed = crate::db::tracks::item_tracks(&conn, item.id)
+            .map(|t| t.addon_subs.is_some())
+            .unwrap_or(true);
+        let prefs = SettingsRepo::new(&conn)
+            .get(d.channel_id)
+            .map(|s| tracks::lang_list(&s.advanced.preferred_subtitle_langs))
+            .unwrap_or_default();
+        (listed, prefs)
+    };
+    if listed || item.is_live {
+        return;
+    }
+    let size = inputs
+        .first()
+        .and_then(|i| crate::addons::subtitles::local_size(&i.url));
+    crate::addons::subtitles::list_for_item(
+        &source.client,
+        &d.db,
+        item.id,
+        &item.source_url,
+        &item.title,
+        &prefs,
+        size,
+    )
+    .await;
+}
+
+/// The chosen addon subtitles copied into the clip folder as `subs.<ext>` (downloaded once per
+/// item); `None` (logged): the film airs without them.
+async fn place_addon_subtitles(
+    source: Option<&SubtitleSource>,
+    d: &ClipFactoryDeps,
+    item: &QueueItem,
+    sub: &crate::addons::subtitles::AddonSubtitle,
+    out_dir: &Path,
+) -> Option<String> {
+    let source = source?;
+    let placed = async {
+        let file = crate::addons::subtitles::ensure_file(&source.client, &source.dir, item.id, sub)
+            .await
+            .map_err(|e| e.0)?;
+        let ext = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| "srt".into());
+        let name = format!("subs.{ext}");
+        std::fs::create_dir_all(out_dir).map_err(Msg::text)?;
+        std::fs::copy(&file, out_dir.join(&name)).map_err(Msg::text)?;
+        Ok::<String, Msg>(name)
+    }
+    .await;
+    match placed {
+        Ok(name) => Some(name),
+        Err(e) => {
+            if let Some(log) = &d.log {
+                log(Msg::new("log.subtitles_failed")
+                    .arg("title", &item.title)
+                    .arg_msg("error", e));
+            }
+            None
+        }
+    }
+}
+
 /// Resolves and analyses `item` ahead of its turn (the same checks as a start) and keeps the
 /// result for its start.
 async fn prepare_film(factory: RealClipFactory, item: QueueItem) -> Result<(), Msg> {
@@ -767,6 +869,13 @@ async fn prepare_film(factory: RealClipFactory, item: QueueItem) -> Result<(), M
         let conn = d.db.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = crate::db::tracks::save_streams(&conn, item.id, &probed.1.tracks);
     }
+    list_addon_subtitles(
+        factory.addon_subtitles.as_deref(),
+        &d,
+        &item,
+        &probed.0.inputs,
+    )
+    .await;
     factory.keep_prepared(&item, probed);
     Ok(())
 }
@@ -782,6 +891,7 @@ pub fn create_clip_factory(deps: ClipFactoryDeps) -> RealClipFactory {
         prepared: Arc::new(Mutex::new(Vec::new())),
         capture: None,
         loading: LoadStages::default(),
+        addon_subtitles: None,
     }
 }
 
@@ -796,6 +906,12 @@ impl RealClipFactory {
     /// film downloaded for one is played by the other (one download per film).
     pub fn with_downloads(mut self, downloads: TempDownloads) -> Self {
         self.downloads = downloads;
+        self
+    }
+
+    /// Lists and airs the subtitles of the subtitle addons (spec 2026-11-29 §B).
+    pub fn with_addon_subtitles(mut self, source: SubtitleSource) -> Self {
+        self.addon_subtitles = Some(Arc::new(source));
         self
     }
 
@@ -1574,6 +1690,7 @@ async fn start_clip(
         prepared: _,
         capture: _,
         loading,
+        addon_subtitles,
     } = factory;
     loading.set(item.id, LoadStage::Resolving);
     // A viewer's link is looked up again now (yt-dlp fetches it anew): its name may have started
@@ -1661,8 +1778,12 @@ async fn start_clip(
     };
     // Settings → Advanced: subtitles (fetched now, cached per film), fades, peak, loudness.
     let adv = &settings.advanced;
+    // The subtitle addons are asked once per film (when it was not prepared ahead).
+    if !live {
+        list_addon_subtitles(addon_subtitles.as_deref(), &d, &item, &stream.inputs).await;
+    }
     // The film's own audio track and subtitles (the owner's choice, else the preferred
-    // languages); its streams are kept for the panel.
+    // languages, among them the subtitle addons'); its streams are kept for the panel.
     let choice = {
         let conn = d.db.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = crate::db::tracks::save_streams(&conn, item.id, &info.tracks);
@@ -1684,6 +1805,7 @@ async fn start_clip(
                         index,
                         input,
                         start_at_s,
+                        offset_s: plan.offset_s,
                         out_dir: &out_dir,
                         frame_height: info.height.min(convert_cap),
                         ticker: ticker.is_some(),
@@ -1692,6 +1814,18 @@ async fn start_clip(
             }),
         ),
         Some((index, SubtitleKind::Image)) => (None, Some(index), None),
+        // A subtitle addon's file (downloaded once per film), burned in like yt-dlp's.
+        None if visual.is_none() && plan.addon.is_some() => (
+            match &plan.addon {
+                Some(sub) => {
+                    place_addon_subtitles(addon_subtitles.as_deref(), &d, &item, sub, &out_dir)
+                        .await
+                }
+                None => None,
+            },
+            None,
+            None,
+        ),
         // A site's film: yt-dlp's subtitles in the first preferred language.
         None if adv.subtitles_enabled && !live && !plan.subtitles_off => (
             fetch_subtitles(&d, &item, &ytdlp_subtitle_language(adv), &out_dir).await,
@@ -1714,7 +1848,8 @@ async fn start_clip(
         audio_stream: plan.audio_stream,
         image_subtitle,
         text_overlay: live_text.as_ref().map(|l| l.overlay.clone()),
-        ..clip_extras(adv, clip_len_s, subs.clone(), start_at_s)
+        // The subtitles' clock: the film second the clip starts at, less the sync offset.
+        ..clip_extras(adv, clip_len_s, subs.clone(), start_at_s - plan.offset_s)
     };
     // Fades are drawn on a converted picture, so they force the conversion like the ticker.
     let plain_mode = capped_mode(
@@ -3639,7 +3774,7 @@ mod tests {
             TrackPlan {
                 audio_stream: 1,
                 subtitle: Some((1, SubtitleKind::Text)),
-                subtitles_off: false,
+                ..TrackPlan::default()
             }
         );
         // The owner's picture subtitles; a live stream none; the sound of a second input.
@@ -3672,6 +3807,45 @@ mod tests {
         };
         let plan = track_plan(&info, &off, &adv, true, false);
         assert!(plan.subtitles_off && plan.subtitle.is_none());
+        // A subtitle addon's file: the owner's choice, or automatic after the film's own text
+        // in a preferred language; the sync offset in seconds.
+        let sub = crate::addons::subtitles::AddonSubtitle {
+            key: "a1".into(),
+            addon: "Subs".into(),
+            lang: "pol".into(),
+            url: "https://subs.example/1.srt".into(),
+            title: String::new(),
+        };
+        let addon = ItemTracks {
+            addon_subs: Some(vec![sub.clone()]),
+            subtitle_addon: Some("a1".into()),
+            subtitle_offset_ms: -1500,
+            ..ItemTracks::default()
+        };
+        let plan = track_plan(&info, &addon, &adv, true, false);
+        assert_eq!((plan.subtitle, plan.addon.as_ref()), (None, Some(&sub)));
+        assert!((plan.offset_s + 1.5).abs() < 1e-9);
+        let auto_addon = ItemTracks {
+            addon_subs: Some(vec![sub.clone()]),
+            ..ItemTracks::default()
+        };
+        // The file's own Polish text comes first; without it the addon's.
+        let plan = track_plan(&info, &auto_addon, &adv, true, false);
+        assert_eq!(
+            (plan.subtitle, plan.addon),
+            (Some((1, SubtitleKind::Text)), None)
+        );
+        let mut no_text = info.clone();
+        no_text
+            .tracks
+            .subtitles
+            .retain(|t| t.kind != SubtitleKind::Text);
+        let plan = track_plan(&no_text, &auto_addon, &adv, true, false);
+        assert_eq!((plan.subtitle, plan.addon), (None, Some(sub)));
+        assert_eq!(
+            track_plan(&no_text, &auto_addon, &adv, true, true).addon,
+            None
+        );
     }
 
     #[test]

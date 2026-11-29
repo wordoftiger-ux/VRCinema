@@ -57,6 +57,7 @@ fn addon_json(a: &AddonRow) -> Value {
             "catalogSearch": m.provides_search(),
             "meta": provides(m, "meta"),
             "stream": provides(m, "stream"),
+            "subtitles": provides(m, "subtitles"),
         },
         "types": m.types,
     })

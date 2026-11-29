@@ -116,6 +116,14 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(conn, "queue_items", "in_s", "REAL")?;
     add_column_if_missing(conn, "queue_items", "out_s", "REAL")?;
     add_column_if_missing(conn, "queue_items", "start_at", "INTEGER")?;
+    // The catalog title an item is (`movie` / `tt0133093`, `series` / `tt0944947:1:2`): the
+    // subtitle addons are asked by it.
+    add_column_if_missing(conn, "queue_items", "meta_type", "TEXT")?;
+    add_column_if_missing(conn, "queue_items", "meta_id", "TEXT")?;
+    // Subtitles from the subtitle addons: their list, the owner's choice and the sync offset.
+    add_column_if_missing(conn, "item_tracks", "addon_subs", "TEXT")?;
+    add_column_if_missing(conn, "item_tracks", "subtitle_addon", "TEXT")?;
+    add_column_if_missing(conn, "item_tracks", "subtitle_offset_ms", "INTEGER")?;
     // The nick a blocked device used last (the block outlives the nick).
     add_column_if_missing(conn, "blocked_devices", "nick", "TEXT")?;
     // A protected nick: Argon2 PHC of its PIN and SHA-256 of its recovery code.

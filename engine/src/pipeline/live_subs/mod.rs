@@ -20,7 +20,8 @@ pub mod run;
 pub use cues::{Cue, CueFormat, CueParser, CueTimeline};
 pub use layout::{BOTTOM_FILE, SubtitleLayout, TOP_FILE, wrap};
 pub use run::{
-    ClipClock, LiveSubsJob, LiveSubsRun, Sidecar, prepare_files, sidecar_args, start, write_lines,
+    ClipClock, LiveSubsJob, LiveSubsRun, Sidecar, prepare_files, sidecar_args, sidecar_args_offset,
+    start, write_lines,
 };
 
 /// The font a subtitle track of language `lang` (ISO 639) needs: Japanese and Chinese ones

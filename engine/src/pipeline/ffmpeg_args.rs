@@ -509,7 +509,8 @@ pub struct ClipExtras {
     /// Normalise the loudness to this target (LUFS).
     pub loudness_target: Option<i32>,
     /// Burn in this subtitle file (a name in ffmpeg's working folder, the clip folder); the
-    /// second value is the film second the clip starts at (the subtitles' clock is shifted).
+    /// second value is the film second the clip starts at less the owner's sync offset (the
+    /// subtitles' clock is shifted by it).
     pub subtitles: Option<(String, f64)>,
     /// The highest height of a converted picture (`None`: [`MAX_HEIGHT`]).
     pub max_height: Option<u32>,
@@ -585,12 +586,20 @@ pub fn loudness_filter(target_lufs: i32) -> String {
 
 /// The subtitles filter for a file in ffmpeg's working folder, its clock moved to the film's
 /// time when the clip starts midway (a seek or a resume start at 0 s of the output).
-pub fn subtitles_filter(file: &str, start_at_s: f64) -> String {
-    if start_at_s > 0.0 {
-        format!("setpts=PTS+{start_at_s:.3}/TB,subtitles={file},setpts=PTS-{start_at_s:.3}/TB")
-    } else {
-        format!("subtitles={file}")
+/// `shift_s` is that film second less the sync offset: subtitles moved 2 s later are read
+/// 2 s behind the picture (a negative shift at the film's start).
+pub fn subtitles_filter(file: &str, shift_s: f64) -> String {
+    let shift_s = if shift_s.is_finite() { shift_s } else { 0.0 };
+    if shift_s.abs() < 0.0005 {
+        return format!("subtitles={file}");
     }
+    let (there, back) = if shift_s > 0.0 {
+        ('+', '-')
+    } else {
+        ('-', '+')
+    };
+    let n = shift_s.abs();
+    format!("setpts=PTS{there}{n:.3}/TB,subtitles={file},setpts=PTS{back}{n:.3}/TB")
 }
 
 pub fn segment_output_args(segment_seconds: u32, out_dir: &Path) -> Vec<OsString> {
@@ -1564,6 +1573,21 @@ mod tests {
         assert_eq!(clip_fades(1.0, Some(2.0)), (None, None));
         assert_eq!(clip_fades(0.0, Some(60.0)), (None, None));
         assert_eq!(subtitles_filter("subs.srt", 0.0), "subtitles=subs.srt");
+    }
+
+    /// The sync offset moves the subtitles' clock: 1.5 s later at film second 0 reads them
+    /// 1.5 s behind; at second 30 with 0.5 s earlier they are read at 30.5.
+    #[test]
+    fn subtitles_filter_shifts_by_the_offset_either_way() {
+        assert_eq!(
+            subtitles_filter("subs.srt", 0.0 - 1.5),
+            "setpts=PTS-1.500/TB,subtitles=subs.srt,setpts=PTS+1.500/TB"
+        );
+        assert_eq!(
+            subtitles_filter("subs.srt", 30.0 + 0.5),
+            "setpts=PTS+30.500/TB,subtitles=subs.srt,setpts=PTS-30.500/TB"
+        );
+        assert_eq!(subtitles_filter("subs.srt", f64::NAN), "subtitles=subs.srt");
     }
 
     #[test]

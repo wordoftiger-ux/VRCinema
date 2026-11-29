@@ -242,6 +242,36 @@ fn placeholders(n: usize) -> String {
     vec!["?"; n].join(", ")
 }
 
+/// Stores the catalog title the item is (`type` / `id` of the addons: `movie` / `tt0133093`,
+/// `series` / `tt0944947:1:2`); the subtitle addons are asked by it.
+pub fn set_item_meta(
+    conn: &Connection,
+    item_id: i64,
+    meta_type: &str,
+    meta_id: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE queue_items SET meta_type = ?, meta_id = ? WHERE id = ?",
+        params![meta_type, meta_id, item_id],
+    )?;
+    Ok(())
+}
+
+/// The catalog title of the item (`(type, id)`), when it has one.
+pub fn item_meta(conn: &Connection, item_id: i64) -> rusqlite::Result<Option<(String, String)>> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT meta_type, meta_id FROM queue_items WHERE id = ?",
+            [item_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((Some(t), Some(i))) if !t.is_empty() && !i.is_empty() => Some((t, i)),
+        _ => None,
+    })
+}
+
 pub struct QueueRepo<'a> {
     conn: &'a Connection,
 }

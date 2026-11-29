@@ -227,6 +227,9 @@ pub struct AppState {
     pub(crate) thumbs: Option<Arc<routes_thumbs::ThumbCache>>,
     /// Asks the Stremio-compatible addons (the app uses the network, tests a fake).
     pub(crate) addons: Arc<crate::addons::AddonClient>,
+    /// Where the subtitle addons' files are kept per item (`None`: not downloaded here; the
+    /// clip downloads them when the film starts).
+    pub(crate) subtitles_dir: Option<std::path::PathBuf>,
     /// Torrents: the settings, the lazily created manager and the stream route's token. The
     /// channel reaches the manager through [`crate::torrent::hub::TorrentHub::manager_if_running`].
     pub torrents: Arc<crate::torrent::hub::TorrentHub>,
@@ -306,6 +309,7 @@ impl AppState {
             loading: Default::default(),
             thumbs: None,
             addons: Arc::new(crate::addons::AddonClient::new(Arc::new(NoAddonNetwork))),
+            subtitles_dir: None,
             torrents: crate::torrent::hub::TorrentHub::new(
                 &std::env::temp_dir().join("vrcinema-torrents-unused"),
             ),
@@ -397,6 +401,12 @@ impl AppState {
     /// Replaces the addon client (the app gives it the network).
     pub fn with_addons(mut self, addons: Arc<crate::addons::AddonClient>) -> Self {
         self.addons = addons;
+        self
+    }
+
+    /// Keeps the subtitle addons' files in `dir` (`<dir>/<item id>/<key>.srt`).
+    pub fn with_subtitles_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.subtitles_dir = Some(dir);
         self
     }
 

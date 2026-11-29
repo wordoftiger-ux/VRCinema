@@ -271,6 +271,37 @@ fn live_subs_a_seek_restarts_the_sidecar_from_the_new_position() {
     assert_eq!(t.text_at(5.5), "after the seek");
 }
 
+/// The owner's sync offset shifts the cue timeline: +1.5 s reads 1.5 s further back and shows
+/// each cue 1.5 s later; −0.5 s shows it earlier.
+#[test]
+fn live_subs_the_sync_offset_shifts_the_cue_timeline() {
+    let input = StreamInput {
+        url: "http://127.0.0.1:8080/internal/torrent/abc/0".into(),
+        headers: Vec::new(),
+        proxy: None,
+    };
+    let later = sidecar_args_offset(&input, 0, 100.0, 1.5);
+    assert_eq!(after(&strs(&later.args), "-ss").as_deref(), Some("96.500"));
+    // A cue at film second 101 (sidecar second 4.5) is on screen at clip second 2.5.
+    let mut t = CueTimeline::default();
+    let mut c = cue(4.5, 6.0, "later");
+    c.start_s -= later.shift_s;
+    c.end_s -= later.shift_s;
+    t.add(c);
+    assert_eq!(t.text_at(2.0), "");
+    assert_eq!(t.text_at(2.6), "later");
+    let earlier = sidecar_args_offset(&input, 0, 100.0, -0.5);
+    assert_eq!(
+        after(&strs(&earlier.args), "-ss").as_deref(),
+        Some("98.000")
+    );
+    assert!((earlier.shift_s - 2.5).abs() < 1e-9);
+    assert_eq!(
+        sidecar_args_offset(&input, 0, 100.0, 0.0),
+        sidecar_args(&input, 0, 100.0)
+    );
+}
+
 #[test]
 fn live_subs_clock_follows_the_progress_and_never_goes_back() {
     let mut clock = ClipClock::default();

@@ -44,6 +44,7 @@ mod lists;
 mod nick_pin;
 mod security;
 mod skip_vote;
+mod subtitles;
 mod torrent;
 mod uploads;
 mod viewer_queue;
@@ -4983,9 +4984,11 @@ async fn tracks_route_stores_the_choice_and_restarts_the_film_on_air() {
             ],
             "subtitles": [
                 {"index": 0, "lang": "pol", "title": "", "codec": "hdmv_pgs_subtitle",
-                 "kind": "image", "forced": false, "default": false}
+                 "kind": "image", "forced": false, "default": false,
+                 "source": "file", "id": "0"}
             ],
-            "chosenAudio": 0, "chosenSubtitle": -1, "autoAudio": 1, "autoSubtitle": 0
+            "chosenAudio": 0, "chosenSubtitle": -1, "autoAudio": 1, "autoSubtitle": 0,
+            "subtitleOffsetMs": 0
         }})
     );
     assert_eq!(h.commands(), [Command::ApplyTracks { item_id: film.id }]);
