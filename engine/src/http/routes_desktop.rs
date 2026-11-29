@@ -83,6 +83,7 @@ pub(super) fn router(state: AppState) -> Router<AppState> {
         .route("/api/desktop/update/apply", post(update_apply))
         .route("/api/desktop/wizard/complete", post(wizard_complete))
         .route("/api/desktop/restart", post(restart))
+        .route("/api/desktop/login/reset", post(login_reset))
         .route("/api/desktop/tunnel", get(tunnel))
         .route("/api/desktop/tunnel/qr", get(tunnel_qr))
         .route("/api/desktop/tunnel/restart", post(tunnel_restart))
@@ -244,7 +245,14 @@ async fn info(
         "alarms": state.alarms.get(),
         "sessionViaTunnel": ctx.via_tunnel,
         "capture": capture,
+        "remoteLoginPaused": session.is_window() && state.login_paused(),
     })))
+}
+
+/// Ends the pause of remote logins after many failed attempts (window only).
+async fn login_reset(State(state): State<AppState>) -> ApiResult {
+    state.reset_login_ceiling();
+    Ok(json_ok(&json!({ "ok": true })))
 }
 
 /// The OBS input for the window (window only: the key never reaches a remote panel): the

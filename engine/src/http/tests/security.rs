@@ -325,3 +325,44 @@ async fn the_poster_route_serves_only_addresses_the_page_was_given() {
         .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_known_address_is_exempt_from_the_48_limit_too() {
+    let h = Harness::new();
+    let c = call("POST", "/api/admin/login").ip("2001:db8:1:50::1");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+    for k in 0..15u32 {
+        let c = call("POST", "/api/admin/login").ip(&format!("2001:db8:1:{k}::1"));
+        assert_eq!(login_from(&h, c, "zle").await, StatusCode::UNAUTHORIZED);
+    }
+    let c = call("POST", "/api/admin/login").ip("2001:db8:1:99::1");
+    assert_eq!(
+        login_from(&h, c, "zle").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let c = call("POST", "/api/admin/login").ip("2001:db8:1:50::1");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_window_can_end_the_pause_of_remote_logins() {
+    let seen: Arc<Mutex<Option<AppState>>> = Arc::default();
+    let slot = Arc::clone(&seen);
+    let h = Harness::with_state(config(), move |s| {
+        *slot.lock().unwrap() = Some(s.clone());
+        s
+    });
+    let state = seen.lock().unwrap().clone().unwrap();
+    assert!(!state.login_paused());
+    fail_from_many(&h, 30).await;
+    assert!(state.login_paused());
+    let c = call("POST", "/api/admin/login").ip("10.9.9.9");
+    assert_eq!(
+        login_from(&h, c, "tajne").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    state.reset_login_ceiling();
+    assert!(!state.login_paused());
+    let c = call("POST", "/api/admin/login").ip("10.9.9.9");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+}

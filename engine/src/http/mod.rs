@@ -845,7 +845,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if one.peek(ip) >= LOGIN_FAILURES as usize
-            || wide.peek(&key48) >= LOGIN_FAILURES_48 as usize
+            || (!exempt && wide.peek(&key48) >= LOGIN_FAILURES_48 as usize)
             || (!exempt && all.peek("*") >= LOGIN_FAILURES_ALL as usize)
         {
             return Err(ApiError::coded(
@@ -855,8 +855,8 @@ impl AppState {
             ));
         }
         one.hit(ip);
-        wide.hit(&key48);
         if !exempt {
+            wide.hit(&key48);
             all.hit("*");
         }
         Ok(LoginAttempt {
@@ -865,17 +865,34 @@ impl AppState {
         })
     }
 
+    /// Whether the all-addresses ceiling of failed remote logins is hit (the window says so).
+    pub(crate) fn login_paused(&self) -> bool {
+        self.login_limiter_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peek("*")
+            >= LOGIN_FAILURES_ALL as usize
+    }
+
+    /// Ends the pause: the all-addresses counter starts again (the owner's decision).
+    pub(crate) fn reset_login_ceiling(&self) {
+        self.login_limiter_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear("*");
+    }
+
     /// The attempt succeeded: its failure is taken back, and the address is remembered.
     pub(crate) fn refund_login(&self, attempt: LoginAttempt) {
         self.login_limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unhit(&attempt.ip);
-        self.login_limiter_48
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unhit(&limit_key_48(&attempt.ip));
         if attempt.counted_globally {
+            self.login_limiter_48
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unhit(&limit_key_48(&attempt.ip));
             self.login_limiter_all
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

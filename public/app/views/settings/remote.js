@@ -4,7 +4,7 @@
 import { useRef, useState } from '/static/vendor/hooks.mjs';
 import { html } from '../../html.js';
 import { t } from '../../i18n.js';
-import { errorText } from '../../api.js';
+import { api, errorText } from '../../api.js';
 import { copyText } from '../../components/playerbar.js';
 import { info, publicAddress, showToast } from '../../store.js';
 import { Note, Row, Switch, WindowNote, saveWith, useAccess, useConfig, useNote } from './common.js';
@@ -80,9 +80,24 @@ export function Remote() {
     }
   };
 
+  const paused = windowed && Boolean(info.value?.remoteLoginPaused);
+  const resume = async () => {
+    try {
+      await api('POST', '/api/desktop/login/reset');
+    } catch (e) {
+      return say('err', errorText(e));
+    }
+    info.value = { ...info.value, remoteLoginPaused: false };
+    say('info', t('settings.remote.login_resumed'));
+  };
+
   return html`
     <div class="set-rows">
       <${WindowNote} all />
+      ${paused
+        ? html`<div class="set-sub" data-login-paused role="status">${t('settings.remote.login_paused')}
+            <button type="button" class="btn" onClick=${resume}>${t('settings.remote.login_resume')}</button></div>`
+        : null}
       <${Row} title=${t('settings.remote.enable')} hint=${t('settings.remote.enable_hint')}>
         <${Switch} label=${t('settings.remote.enable')} checked=${Boolean(cfg?.remoteAdmin)} disabled=${off} onChange=${toggle} />
       <//>

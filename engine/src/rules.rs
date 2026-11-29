@@ -425,6 +425,11 @@ impl RateLimiter {
         }
     }
 
+    /// Forgets the attempts of `key`.
+    pub fn clear(&mut self, key: &str) {
+        self.hits.remove(key);
+    }
+
     /// Number of attempts in the current window, without registering a new one.
     pub fn peek(&self, key: &str) -> usize {
         let now = (self.clock)();
