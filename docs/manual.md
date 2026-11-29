@@ -318,12 +318,7 @@ The link mode (**Settings** → **Channel** → **Links from viewers**; `linkMod
 
 In every mode, a link from a viewer must be `http` or `https` and must not point into your own network: `localhost`, `*.local`, `*.lan`, `*.home.arpa`, `*.internal` and single-word names such as `nas` are refused, and so is any name that resolves to a loopback, private (RFC 1918, `fc00::/7`), link-local, CGNAT (`100.64.0.0/10`), multicast or otherwise reserved address (also an IPv4 address written inside an IPv6 one). A name whose lookup times out is refused too; a lookup that fails for another reason (the name does not exist, the DNS server fails) lets the link through to yt-dlp, which then reports the error itself (the check fails open; see DNS rebinding below). The check runs when the link arrives and again when the video starts (the name may have changed). The address of the video that yt-dlp finds is checked the same way and ffprobe and ffmpeg are given exactly the checked address, never the text yt-dlp wrote; an address with a backslash, a space or a control character is refused. Links added by the owner are never limited.
 
-Known limits (what is checked is the address, not what happens after it is fetched):
-
-- yt-dlp's own redirects, and ffmpeg's HTTP redirects (a public video address that answers 302 to a page on your network), are not checked.
-- A playlist or manifest (HLS, DASH) on a public address may list segments on your network; ffmpeg follows them.
-- A name that changes its answer between the check and the fetch (DNS rebinding) is not caught.
-- What a page on your network says can leak: through yt-dlp's generic extractor the title or the error text of such a page could show up as a queue title or an item error.
+Every program that fetches a viewer's link (yt-dlp, ffprobe, ffmpeg and the pixeldrain client) goes through a small guard built into the app. It looks the name up itself, refuses it if any answer is not a public address, and connects to exactly the address it checked. Redirects, HLS/DASH segments and a name that changes its answer therefore all pass the same check, and a viewer's link cannot reach your network. Error texts from yt-dlp are shown to the owner only; the viewer gets a general message.
 
 If your network matters more than convenience, use the `allowlist` mode with sites you trust.
 
@@ -363,6 +358,16 @@ docker compose up -d --build
 ```
 
 Caddy obtains the HTTPS certificate automatically. Channel link: `https://tv.example.com/live/main.m3u8`.
+
+## Security
+
+- **Viewers' links** go through the guard described under "Links from viewers and your home network": your home network and this computer cannot be reached through them. Posters on the request page are fetched by the app, not by the viewer's browser, so the people watching never contact the addon's server.
+- **Remote panel sessions** last 12 hours of inactivity or 7 days at most. They are kept in memory only: after the app restarts (or an update), everyone logs in again. A new password or switching the remote panel off ends all of them at once. The app window is not affected.
+- **From your home network** the panel and the request page open by IP address (`http://192.168.x.y:port`), not by computer name. A request with another `Host` name is refused, unless it is your public address or your tunnel's name.
+- **Headless server behind a reverse proxy on another machine** (for example in a separate Docker container): the app trusts forwarding headers (`X-Forwarded-For`, `CF-Connecting-IP`) only from the same computer. A proxy that connects from another address no longer passes the viewer's address on, so every viewer counts as the proxy. Put the proxy on the same machine (Caddy as in the VPS section does), or use the app's own tunnel.
+- **Tools** (yt-dlp, ffmpeg and the like) are downloaded in pinned versions and checked against known checksums; a file that does not match is not used.
+- **Where to keep the program:** run `VRCinema.exe` from a folder only you can change, for example `%LOCALAPPDATA%ProgramsVRCinema`, not from `Downloads` or a folder made directly in the root of drive C: (other Windows users could replace the program or plant a DLL next to it).
+- **Choose a remote panel password** that is long and used nowhere else, and switch the panel off when you do not need it.
 
 ## Troubleshooting
 

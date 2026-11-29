@@ -351,12 +351,7 @@ Tryb linków (**Ustawienia** → **Kanał** → **Linki od widzów**; `linkMode`
 
 W każdym trybie link od widza musi być `http` albo `https` i nie może prowadzić do Twojej sieci: odrzucane są `localhost`, `*.local`, `*.lan`, `*.home.arpa`, `*.internal` i nazwy jednowyrazowe, np. `nas`, a także każda nazwa, która rozwiązuje się na adres pętli zwrotnej, prywatny (RFC 1918, `fc00::/7`), link-local, CGNAT (`100.64.0.0/10`), multicast albo inny zarezerwowany (także adres IPv4 zapisany w IPv6). Odrzucana jest też nazwa, której sprawdzenie nie zdążyło się zakończyć; gdy sprawdzenie nie uda się z innego powodu (nazwa nie istnieje, serwer DNS zawiódł), link przechodzi dalej do yt-dlp, który sam zgłasza błąd (sprawdzenie przepuszcza w razie wątpliwości; zobacz DNS rebinding niżej). Sprawdzenie odbywa się, gdy link przychodzi, i jeszcze raz, gdy film startuje (nazwa mogła się zmienić). Adres filmu znaleziony przez yt-dlp jest sprawdzany tak samo, a ffprobe i ffmpeg dostają dokładnie sprawdzony adres, nigdy tekst wypisany przez yt-dlp; adres z ukośnikiem wstecznym, spacją albo znakiem sterującym jest odrzucany. Linki dodane przez właściciela nigdy nie są ograniczane.
 
-Znane ograniczenia (sprawdzany jest adres, nie to, co dzieje się po jego pobraniu):
-
-- Przekierowania wewnątrz yt-dlp i przekierowania HTTP w ffmpeg (publiczny adres filmu, który odpowiada 302 na stronę w Twojej sieci) nie są sprawdzane.
-- Playlista albo manifest (HLS, DASH) pod publicznym adresem może wskazywać fragmenty w Twojej sieci; ffmpeg za nimi pójdzie.
-- Nazwa, która zmienia odpowiedź między sprawdzeniem a pobraniem (DNS rebinding), nie zostanie wykryta.
-- Treść strony w Twojej sieci może wyciec: przez ogólny ekstraktor yt-dlp tytuł albo tekst błędu takiej strony może pojawić się jako tytuł w kolejce albo błąd pozycji.
+Każdy program pobierający link widza (yt-dlp, ffprobe, ffmpeg i klient pixeldrain) łączy się przez małą zaporę wbudowaną w aplikację. Sama wyszukuje nazwę, odrzuca ją, jeśli którakolwiek odpowiedź nie jest adresem publicznym, i łączy się dokładnie z adresem, który sprawdziła. Przekierowania, fragmenty HLS/DASH i nazwa zmieniająca odpowiedź przechodzą więc to samo sprawdzenie, a link widza nie dosięgnie Twojej sieci. Teksty błędów z yt-dlp widzi tylko właściciel; widz dostaje ogólny komunikat.
 
 Jeśli Twoja sieć jest ważniejsza niż wygoda, używaj trybu `allowlist` z serwisami, którym ufasz.
 
@@ -369,6 +364,16 @@ Domyślnie wyłączone: **Ustawienia** → **Kanał** → **Wideo i dźwięk od 
 - Plik jest usuwany ok. 90 s po tym, jak film poleciał, się nie udał, został odrzucony albo usunięty (także przez **Wyczyść kolejkę** i **Usuń wszystko od tego widza**; ich **Cofnij** działa w tej minucie). Gdy suma jest pełna, najpierw idą pliki, których żaden film już nie potrzebuje, od najstarszych; jeśli to nie wystarczy, wysyłanie jest odrzucane. Wyłączenie przełącznika od razu odrzuca nowe pliki; te, które są już w kolejce, zostają i polecą.
 - Przez tunel Cloudflare jedno żądanie może mieć najwyżej 100 MB (limit Cloudflare), więc większe pliki tam nie przejdą; przy szybkim tunelu duże pliki mogą też iść wolno.
 Opcje `.env` są opisane w [.env.example](../.env.example): język (`LANGUAGE`), enkoder karty graficznej (`VIDEO_ENCODER=h264_nvenc`), cookies dla YouTube (`YTDLP_COOKIES`), klucz API pixeldrain i ścieżki.
+
+## Bezpieczeństwo
+
+- **Linki od widzów** przechodzą przez zaporę opisaną w „Linki od widzów i sieć domowa”: nie dosięgną Twojej sieci domowej ani tego komputera. Plakaty na stronie zgłoszeń pobiera aplikacja, nie przeglądarka widza, więc oglądający nie łączą się z serwerem dodatku.
+- **Sesje panelu zdalnego** wygasają po 12 godzinach bezczynności albo najpóźniej po 7 dniach. Są trzymane tylko w pamięci: po restarcie aplikacji (albo aktualizacji) wszyscy logują się ponownie. Nowe hasło albo wyłączenie panelu zdalnego kończy je wszystkie naraz. Okna aplikacji to nie dotyczy.
+- **Z sieci domowej** panel i strona zgłoszeń otwierają się po adresie IP (`http://192.168.x.y:port`), nie po nazwie komputera. Żądanie z inną nazwą `Host` jest odrzucane, chyba że to Twój adres publiczny albo nazwa tunelu.
+- **Serwer bez okna za reverse proxy na innej maszynie** (np. w osobnym kontenerze Dockera): aplikacja ufa nagłówkom przekazującym (`X-Forwarded-For`, `CF-Connecting-IP`) tylko z tego samego komputera. Proxy łączące się z innego adresu nie przekaże już adresu widza, więc wszyscy widzowie liczą się jako proxy. Postaw proxy na tej samej maszynie (tak robi Caddy w sekcji o VPS) albo użyj własnego tunelu aplikacji.
+- **Narzędzia** (yt-dlp, ffmpeg itd.) są pobierane w przypiętych wersjach i sprawdzane względem znanych sum kontrolnych; plik, który się nie zgadza, nie jest używany.
+- **Gdzie trzymać program:** uruchamiaj `VRCinema.exe` z folderu, który tylko Ty możesz zmieniać, np. `%LOCALAPPDATA%ProgramsVRCinema`, a nie z `Pobranych` ani z folderu założonego bezpośrednio w katalogu głównym dysku C: (inni użytkownicy Windowsa mogliby podmienić program albo podłożyć obok niego bibliotekę DLL).
+- **Hasło panelu zdalnego** wybierz długie i nieużywane nigdzie indziej; wyłącz panel, gdy go nie potrzebujesz.
 
 ## Gdy coś nie działa
 
