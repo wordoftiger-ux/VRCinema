@@ -344,6 +344,8 @@
   "search.empty": "No se encontró nada para «{query}».",
   "search.type_movie": "Película",
   "search.type_series": "Serie",
+  "search.group_movies": "Películas",
+  "search.group_series": "Series",
   "search.back": "Atrás",
   "search.season": "Temporada {n}",
   "search.season_label": "Temporada",

@@ -752,3 +752,30 @@ async fn the_owner_adds_and_chooses_with_a_poster() {
     assert_eq!(thumbs[1], &Value::Null);
     assert_eq!(thumbs[2], "https://img.example.org/c.jpg");
 }
+
+#[tokio::test]
+async fn viewers_get_posters_only_as_the_proxy_address() {
+    let n = net(true);
+    poster_answers(&n, "https://img.example.org/p/tt1.jpg");
+    let h = harness(n);
+    let r = h
+        .send(get("/api/channels/main/catalog/meta/movie/tt1").ip("5.5.5.5"))
+        .await;
+    assert_eq!(
+        r.json()["poster"],
+        "/api/poster?u=https%3A%2F%2Fimg.example.org%2Fp%2Ftt1.jpg"
+    );
+    // Only a picture the page was handed is served.
+    let r = h
+        .send(get("/api/poster?u=https%3A%2F%2Fother.example.org%2Fx.jpg").ip("5.5.5.5"))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let n = net(true);
+    poster_answers(&n, "http://10.0.0.2/x.jpg");
+    let h = harness(n);
+    let r = h
+        .send(get("/api/channels/main/catalog/meta/movie/tt1").ip("5.5.5.5"))
+        .await;
+    assert_eq!(r.json()["poster"], Value::Null, "a non-public picture is not handed out");
+}

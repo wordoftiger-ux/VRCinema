@@ -121,6 +121,15 @@ try {
   await page.click('[data-mode=film]');
   await page.fill('input[type=search], input[name=q]', 'Example');
   await page.waitForSelector('.v-film-row');
+  check(JSON.stringify(await page.locator('.v-film-sechead').allInnerTexts().then((a) => a.map((x) => x.toLowerCase()))) === '["films","series"]', 'Find a film: two sections, Films then Series');
+  check((await page.locator('.v-film-sec[data-kind=movie] .v-film-row').count()) === 1 && (await page.locator('.v-film-sec[data-kind=series] .v-film-row').count()) === 1, 'each result sits in its own section');
+  const filmImg = page.locator('.v-film-sec[data-kind=movie] .v-film-pic img');
+  check((await filmImg.count()) === 1, 'the film result has a poster');
+  check((await filmImg.getAttribute('src')).startsWith('/api/poster?u='), 'the poster goes through the engine proxy', await filmImg.getAttribute('src'));
+  check((await filmImg.getAttribute('loading')) === 'lazy', 'the poster is lazy');
+  await waitFor(async () => (await call('/__test/requests')).some((r) => r.path === '/api/poster'), 'the browser asked the proxy for the poster');
+  await waitFor(() => filmImg.evaluate((i) => i.complete && i.naturalWidth > 0), 'the poster loaded');
+  check((await page.locator('.v-film-sec[data-kind=series] .v-film-pic img').count()) === 0, 'a result without a poster keeps the stand-in');
   await page.locator('.v-film-row').first().click();
   await page.click('.v-submit');
   await waitFor(async () => (await posts('/api/channels/main/requests')).some((r) => r.body.title), 'the title request was sent');

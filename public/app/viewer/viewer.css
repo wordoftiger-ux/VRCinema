@@ -925,3 +925,35 @@ p.v-now-title {
     padding-inline: 12px;
   }
 }
+
+/* Find a film: results in two sections, each row with a small poster */
+.v-film-sec {
+  margin: 0 0 8px;
+}
+
+.v-film-sechead {
+  margin: 4px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.v-film-hit .v-film-pic {
+  width: 32px;
+  height: 46px;
+  border-radius: 5px;
+}
+
+.v-film-name {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (min-width: 700px) {
+  .v-film-hit .v-film-pic {
+    width: 44px;
+    height: 64px;
+  }
+}

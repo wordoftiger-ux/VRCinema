@@ -380,7 +380,24 @@ async fn public_search(
         .filter(|(_, m)| m.provides_search())
         .collect::<Vec<_>>();
     let hits = state.addons.search(&addons, &q).await;
-    Ok(json_ok(&Value::Array(hits.iter().map(hit_json).collect())))
+    Ok(json_ok(&Value::Array(
+        hits.iter().map(|h| viewer_hit_json(&state, h)).collect(),
+    )))
+}
+
+/// The picture a viewer's browser may load: the engine's proxy address for a public one,
+/// nothing for any other (the viewer never contacts an addon's picture host).
+fn viewer_poster(state: &AppState, poster: Option<&str>) -> Value {
+    match poster.filter(|p| crate::db::is_public_thumbnail(p)) {
+        Some(p) => json!(super::routes_poster::viewer_picture(state, p.to_string())),
+        None => Value::Null,
+    }
+}
+
+fn viewer_hit_json(state: &AppState, h: &CatalogHit) -> Value {
+    let mut v = hit_json(h);
+    v["poster"] = viewer_poster(state, h.poster.as_deref());
+    v
 }
 
 async fn public_meta(
@@ -397,7 +414,9 @@ async fn public_meta(
         .meta(&addons, type_, id)
         .await
         .map_err(addon_error)?;
-    Ok(json_ok(&meta_json(&meta)))
+    let mut v = meta_json(&meta);
+    v["poster"] = viewer_poster(&state, meta.poster.as_deref());
+    Ok(json_ok(&v))
 }
 
 fn title_invalid() -> ApiError {

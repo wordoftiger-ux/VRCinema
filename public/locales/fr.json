@@ -344,6 +344,8 @@
   "search.empty": "Aucun résultat pour « {query} ».",
   "search.type_movie": "Film",
   "search.type_series": "Série",
+  "search.group_movies": "Films",
+  "search.group_series": "Séries",
   "search.back": "Retour",
   "search.season": "Saison {n}",
   "search.season_label": "Saison",

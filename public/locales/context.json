@@ -336,6 +336,8 @@
   "search.empty": "Search returned no titles; {query} is the text the owner typed.",
   "search.type_movie": "Small badge on a search result / title page: the title is a single film (movie). Keep it very short.",
   "search.type_series": "Small badge: the title is a TV series with seasons and episodes. Keep it very short.",
+  "search.group_movies": "Heading of the section that lists the films (movies) among search results; also the title of a small group in the link-field dropdown.",
+  "search.group_series": "Heading of the section that lists the TV series among search results; also in the link-field dropdown.",
   "search.back": "Button on a title page that returns to the search results (or to the channel when choosing a source for a request).",
   "search.season": "Entry of the season drop-down on a series page; {n} is the season number.",
   "search.season_label": "Accessible label of the season drop-down.",

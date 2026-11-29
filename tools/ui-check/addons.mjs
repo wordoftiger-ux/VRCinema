@@ -117,6 +117,12 @@ try {
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   check((await page.getAttribute('.addf-input', 'aria-activedescendant')) === 'addf-opt-1', 'aria-activedescendant follows the arrows');
+  check(JSON.stringify((await texts(page, '.addf-head')).map((x) => x.toLowerCase())) === '["films","series"]', 'the dropdown has two small headed groups', await texts(page, '.addf-head'));
+  check((await page.getAttribute('#addf-opt-1', 'data-type')) === 'series' && (await page.getAttribute('#addf-opt-1', 'aria-selected')) === 'true', 'the arrows cross from the Films group into the Series group');
+  await page.keyboard.press('ArrowDown');
+  check((await page.getAttribute('.addf-input', 'aria-activedescendant')) === 'addf-opt-0', 'and wrap around to the first option');
+  await page.keyboard.press('ArrowUp');
+  check((await page.getAttribute('.addf-input', 'aria-activedescendant')) === 'addf-opt-1', 'ArrowUp goes back over the groups');
   await page.screenshot({ path: join(shots, 'addons-linkfield-en.png') });
   await page.keyboard.press('Escape');
   check((await count(page, '.addf-opt')) === 0, 'Esc closes the dropdown');
@@ -163,6 +169,8 @@ try {
   await waitFor(async () => (await count(page, '.sr-card .poster-none')) === 2, 'the poster that fails is replaced by a placeholder');
   check(true, 'a poster that fails (or is missing) shows the placeholder');
   check(JSON.stringify(await texts(page, '.sr-type')) === '["Film","Series"]', 'type badges', await texts(page, '.sr-type'));
+  check(JSON.stringify((await texts(page, '.sr-sechead')).map((x) => x.toLowerCase())) === '["films","series"]', 'Search: two sections, Films then Series', await texts(page, '.sr-sechead'));
+  check((await count(page, '.sr-sec[data-kind=movie] .sr-card')) === 1 && (await count(page, '.sr-sec[data-kind=series] .sr-card')) === 1, 'each section holds its own results');
   await page.screenshot({ path: join(shots, 'addons-search-en.png') });
 
   // ---------- A series: seasons, episodes, the sources of each addon ----------

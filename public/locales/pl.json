@@ -346,6 +346,8 @@
   "search.empty": "Brak wyników dla „{query}”.",
   "search.type_movie": "Film",
   "search.type_series": "Serial",
+  "search.group_movies": "Filmy",
+  "search.group_series": "Seriale",
   "search.back": "Wstecz",
   "search.season": "Sezon {n}",
   "search.season_label": "Sezon",

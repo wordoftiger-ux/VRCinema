@@ -12,6 +12,7 @@ import { addonStreams, errorText, searchCatalog, streamAddons, titleMeta } from 
 import { addLink, addLinkNext, channel, chooseSource, showToast } from '../store.js';
 import { route } from '../components/rail.js';
 import { Poster } from '../components/poster.js';
+import { sectionsOf } from '../kinds.js';
 
 /** Opens the page of a film or series (`type` is `movie` or `series`; an episode id has `:season:episode`). */
 export function openTitle(type, id) {
@@ -85,7 +86,10 @@ function SearchPage() {
           : state === 'loading' && !items.length
             ? html`<p class="sr-busy" role="status"><span class="q-spinner inline" aria-hidden="true"></span>${t('search.searching')}</p>`
             : items.length
-              ? html`<ul class="sr-grid">${items.map((item) => html`<${Card} key=${`${item.type}/${item.id}`} item=${item} />`)}</ul>`
+              ? sectionsOf(items).map((sec) => html`<section class="sr-sec" data-kind="${sec.kind}">
+                    <h2 class="sec sr-sechead">${sec.label}</h2>
+                    <ul class="sr-grid">${sec.items.map((item) => html`<${Card} key=${`${item.type}/${item.id}`} item=${item} />`)}</ul>
+                  </section>`)
               : state === 'done'
                 ? html`<p class="q-empty sr-empty">${t('search.empty', { query: found.value.q })}</p>`
                 : null}

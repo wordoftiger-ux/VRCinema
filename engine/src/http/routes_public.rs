@@ -40,6 +40,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/admin/logout", post(logout))
         .merge(super::viewer_lists::public_router())
         .merge(super::routes_addons::public_router())
+        .merge(super::routes_poster::router())
 }
 
 fn page(file: &str) -> Response {

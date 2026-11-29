@@ -10,6 +10,7 @@ import { errorText, searchCatalog } from '../api.js';
 import { addLink, showToast } from '../store.js';
 import { openTitle } from '../views/search.js';
 import { Poster } from './poster.js';
+import { sectionsOf } from '../kinds.js';
 
 const SUGGEST_DEBOUNCE_MS = 300;
 const SUGGEST_MAX = 6;
@@ -69,7 +70,7 @@ export function AddLink() {
     if (!isTitleText(value)) return undefined;
     const timer = setTimeout(() => {
       searchCatalog(value.trim()).then(
-        (items) => mine === seq.current && setFound(items.slice(0, SUGGEST_MAX)),
+        (items) => mine === seq.current && setFound(sectionsOf(items.slice(0, SUGGEST_MAX)).flatMap((sec) => sec.items)),
         () => mine === seq.current && setFound(null),
       );
     }, SUGGEST_DEBOUNCE_MS);
@@ -136,6 +137,9 @@ export function AddLink() {
         ? html`<ul id="addf-list" class="addf-list" role="listbox" aria-label=${t('queue.suggest_label')}>
             ${found.length
               ? found.map((item, i) => html`
+                  ${i === 0 || (found[i - 1].type === 'series') !== (item.type === 'series')
+                    ? html`<li class="addf-head" role="presentation" data-kind=${item.type === 'series' ? 'series' : 'movie'}>${t(item.type === 'series' ? 'search.group_series' : 'search.group_movies')}</li>`
+                    : null}
                   <li id=${`addf-opt-${i}`} role="option" key=${item.type + item.id} class=${`addf-opt ${i === active ? 'on' : ''}`}
                     aria-selected=${i === active ? 'true' : 'false'} data-type=${item.type} data-id=${item.id}
                     onMouseDown=${(e) => e.preventDefault()} onClick=${() => pick(item)} onMouseMove=${() => i !== active && setActive(i)}>

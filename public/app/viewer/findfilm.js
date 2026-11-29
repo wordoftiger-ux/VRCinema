@@ -1,11 +1,14 @@
 // "Find a film" on the request page: search the owner's catalog by title, for a series pick a
 // season and an episode. Tells the form which title is chosen (`{type, id}`, an episode by its
-// own id like `tt2:1:2`) or `null`. Light on purpose: names only, no pictures.
+// own id like `tt2:1:2`) or `null`. Results come in two sections (films, series), each with a small poster that the engine's
+// picture proxy serves (lazy; a neutral stand-in when it does not load).
 
 import { useEffect, useRef, useState } from '/static/vendor/hooks.mjs';
 import { html } from '../html.js';
 import { t } from '../i18n.js';
 import { api, errorText } from '../api.js';
+import { sectionsOf } from '../kinds.js';
+import { Pic } from './pic.js';
 
 const BASE = '/api/channels/main/catalog';
 const TIMEOUT = { timeoutMs: 20000 };
@@ -120,9 +123,13 @@ export function FindFilm({ onPick, busy }) {
       ${state.phase === 'error' ? html`<p class="v-film-note" role="alert">${errorText(state.err)}</p>` : null}
       ${!movie && state.phase === 'results'
         ? state.items.length
-          ? html`<ul class="v-film-list">${state.items.map((r) => html`<li><button type="button" class="v-film-row"
-              data-type=${r.type} data-id=${r.id} onClick=${() => choose(r)}>
-              <span>${label(r)}</span><small>${t(r.type === 'series' ? 'search.type_series' : 'search.type_movie')}</small></button></li>`)}</ul>`
+          ? sectionsOf(state.items).map((sec) => html`<section class="v-film-sec" data-kind=${sec.kind}>
+              <h4 class="v-film-sechead">${sec.label}</h4>
+              <ul class="v-film-list">${sec.items.map((r) => html`<li><button type="button" class="v-film-row v-film-hit"
+                data-type=${r.type} data-id=${r.id} onClick=${() => choose(r)}>
+                <${Pic} src=${r.poster} seed=${r.id.length} className="v-film-pic" />
+                <span class="v-film-name">${label(r)}</span></button></li>`)}</ul>
+            </section>`)
           : html`<p class="v-film-note">${t('search.empty', { query: state.text })}</p>`
         : null}
     </div>`;

@@ -11,6 +11,7 @@ mod routes_desktop;
 mod routes_monitor;
 mod routes_nick_pin;
 mod routes_public;
+mod routes_poster;
 mod routes_queue;
 mod routes_skip_vote;
 mod routes_slates;
@@ -161,6 +162,8 @@ pub struct AppState {
     pub request_limiter: Arc<Mutex<RateLimiter>>,
     /// The viewers' catalog search and details (per address).
     pub(crate) catalog_limiter: Arc<Mutex<RateLimiter>>,
+    /// The addons' pictures served to viewers (`/api/poster`).
+    pub(crate) posters: Arc<routes_poster::PosterProxy>,
     /// Skip votes of the film on air, and their limit (per address).
     pub(crate) skip_votes: Arc<Mutex<routes_skip_vote::SkipVotes>>,
     pub(crate) skip_limiter: Arc<Mutex<RateLimiter>>,
@@ -316,6 +319,7 @@ impl AppState {
             air_viewers: Arc::default(),
             alarms: Arc::default(),
             request_limiter: Arc::new(Mutex::new(request_limiter)),
+            posters: Arc::default(),
             catalog_limiter: Arc::new(Mutex::new(RateLimiter::new(
                 CATALOG_LIMIT,
                 Duration::from_secs(60),

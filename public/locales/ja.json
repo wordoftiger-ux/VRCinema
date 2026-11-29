@@ -340,6 +340,8 @@
   "search.empty": "「{query}」は見つかりませんでした。",
   "search.type_movie": "映画",
   "search.type_series": "シリーズ",
+  "search.group_movies": "映画",
+  "search.group_series": "シリーズ",
   "search.back": "戻る",
   "search.season": "シーズン {n}",
   "search.season_label": "シーズン",

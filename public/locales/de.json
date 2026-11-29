@@ -342,6 +342,8 @@
   "search.empty": "Nichts gefunden für „{query}“.",
   "search.type_movie": "Film",
   "search.type_series": "Serie",
+  "search.group_movies": "Filme",
+  "search.group_series": "Serien",
   "search.back": "Zurück",
   "search.season": "Staffel {n}",
   "search.season_label": "Staffel",

@@ -1461,7 +1461,19 @@ torrent`, torrent: true });
     const pub = path.match(/^\/api\/channels\/main\/catalog\/(search|meta\/.+)$/);
     if (pub && req.method === 'GET') {
       if (!s.settings.viewerCatalog) return coded(res, 404, 'not_found', 'Not found.');
-      return addonRoute(res, req, `/api/admin/addons/${pub[1]}`, url, null);
+      // Like the engine: a viewer gets pictures only as the poster proxy's address.
+      const out = [];
+      const fake = { writeHead: (st, h) => out.push(st, h), end: (b) => out.push(b), setHeader() {} };
+      addonRoute(fake, req, `/api/admin/addons/${pub[1]}`, url, null);
+      const [st, , body] = out;
+      if (st !== 200 || pub[1] !== 'search') return addonRoute(res, req, `/api/admin/addons/${pub[1]}`, url, null);
+      const viaProxy = (u) => (u ? `/api/poster?u=${encodeURIComponent(u)}` : null);
+      return json(res, 200, JSON.parse(body).map((h) => ({ ...h, poster: viaProxy(h.poster) })));
+    }
+    if (path === '/api/poster' && req.method === 'GET') {
+      if (!String(url.searchParams.get('u') ?? '').startsWith('https://addons.example/')) return coded(res, 404, 'not_found', 'Not found.');
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
     }
     if (path === '/api/channels/main/skip-vote' && req.method === 'POST') {
       if (!/^[0-9a-f]{32}$/.test(payload?.deviceKey ?? '') || typeof payload.vote !== 'boolean') return coded(res, 400, 'invalid_device_key', 'The device key must be 32 hexadecimal characters.');

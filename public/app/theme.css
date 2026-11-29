@@ -4389,3 +4389,20 @@ kbd {
     justify-content: flex-end;
   }
 }
+
+/* Search results in two sections: Films, Series */
+.sr-sec + .sr-sec {
+  margin-top: 22px;
+}
+
+.sr-sechead {
+  padding: 0 0 8px;
+}
+
+.addf-head {
+  padding: 6px 6px 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
