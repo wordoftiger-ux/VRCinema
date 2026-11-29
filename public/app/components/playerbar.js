@@ -309,7 +309,7 @@ function Timeline({ pos, dur, approx, seekable, live, dl }) {
           aria-valuemin="0" aria-valuemax=${known ? Math.round(dur) : 0}
           aria-valuenow=${Math.round(shown ?? 0)} aria-valuetext=${valueText}
           onKeyDown=${onKeyDown}>
-          ${known && !live && dl ? html`<i class="dl-band" style=${`width:${dl.percent}%`}></i>` : null}
+          ${known && !live && dl ? html`<i class="dl-band" title=${t('player.dl_band_hint')} style=${`width:${dl.percent}%`}></i>` : null}
           <i class="played" style=${`width:${live ? 100 : played}%`}></i>
           ${known && !live ? html`<em class="knob" style=${`left:${played}%`}></em>` : null}
           ${hover !== null && known && !live
@@ -455,7 +455,7 @@ export function PlayerBar({ onShortcuts }) {
         </div>
         <${Timeline} pos=${current ? pos : null} dur=${current ? dur : null}
           approx=${previewPos === null && Boolean(c?.positionApprox)} seekable=${canSeek} live=${live && Boolean(current)} dl=${dl} />
-        ${dl ? html`<small class="dl-text" role="status">${dl.text}</small>` : null}
+        ${dl ? html`<small class="dl-text" role="status" title=${t('player.dl_band_hint')}>${dl.text}</small>` : null}
       </div>
       <div class="right">
         <${TracksButton} />

@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from '/static/vendor/hooks.mjs';
 import { html } from '../html.js';
 import { Icon } from '../icons.js';
 import { sentences, t, tn, videoTitle } from '../i18n.js';
-import { ItemText, Thumb, isWeb } from './item.js';
+import { ItemText, Thumb, isWeb, torrentLine } from './item.js';
 import { contextMenuHandlers, openMenu } from './menu.js';
 import { AddLink } from './addlink.js';
 import { CaptureButton } from './capture.js';
@@ -178,11 +178,26 @@ function summary(items) {
 
 // ---------- The list ----------
 
+/** Torrent states in which "Download now" has nothing to do (already fetching, starting or waiting for the drive). */
+const BUSY_TORRENT = new Set(['complete', 'downloading', 'starting', 'waitingForDisk']);
+/** How long after "Download now" the row's state is looked at again (ms). */
+const DOWNLOAD_CHECK_MS = 5000;
+
+/** "Download now": a toast says it started, or (a few seconds later) that the drive is short of space. */
+async function startDownload(id) {
+  if (!(await downloadNow(id))) return;
+  showToast(t('queue.download_now_started'), 'info');
+  setTimeout(() => {
+    const torrent = queue.value.find((i) => i.id === id)?.torrent;
+    if (torrent?.state === 'waitingForDisk') showToast(torrentLine(torrent));
+  }, DOWNLOAD_CHECK_MS);
+}
+
 function menuFor(item, index, count) {
   return [
     { key: 'queue.play_now', icon: 'play', action: () => playNow(item.id) },
-    ...(item.torrent && item.torrent.state !== 'complete' && item.torrent.state !== 'downloading'
-      ? [{ key: 'queue.download_now', icon: 'download', action: () => downloadNow(item.id) }]
+    ...(item.torrent && !BUSY_TORRENT.has(item.torrent.state)
+      ? [{ key: 'queue.download_now', icon: 'download', action: () => startDownload(item.id) }]
       : []),
     { key: 'queue.to_top', icon: 'top', disabled: index === 0, action: () => moveItem(item.id, 0) },
     { key: 'queue.move_up', icon: 'up', disabled: index === 0, action: () => moveItem(item.id, index - 1) },
