@@ -340,3 +340,66 @@ async fn subtitles_addon_download_is_https_only_capped_and_cached() {
     assert!(ensure_file(&client, dir.path(), 7, &odd).await.is_err());
     assert!(!dir.path().join("7").join("a3.srt").exists());
 }
+
+#[test]
+fn subtitles_addon_redirect_goes_only_to_https() {
+    let from = url::Url::parse("https://dl.example/a/1.srt").unwrap();
+    assert_eq!(
+        crate::addons::redirect_target(&from, "/b/2.srt")
+            .unwrap()
+            .as_str(),
+        "https://dl.example/b/2.srt"
+    );
+    assert_eq!(
+        crate::addons::redirect_target(&from, "https://cdn.example/3.srt")
+            .unwrap()
+            .as_str(),
+        "https://cdn.example/3.srt"
+    );
+    for bad in [
+        "http://dl.example/1.srt",
+        "http://127.0.0.1/1.srt",
+        "file:///etc/passwd",
+        "ftp://dl.example/1.srt",
+    ] {
+        assert!(crate::addons::redirect_target(&from, bad).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn subtitles_addon_download_goes_through_the_egress_guard() {
+    // Something listening on this computer that an addon would like the channel to air.
+    let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = target.local_addr().unwrap().port();
+    let resolver = Arc::new(crate::rules::TableHostResolver::new(&[
+        ("subs.evil", &["127.0.0.1"]),
+        ("lan.evil", &["192.168.1.10"]),
+    ]));
+    let egress = crate::egress::EgressProxy::start(resolver, None)
+        .await
+        .unwrap();
+    let http = crate::addons::ReqwestAddonHttp::new(&egress.url()).unwrap();
+    let client = AddonClient::new(Arc::new(http));
+    // Plain http is refused before any request.
+    assert!(
+        client
+            .download_subtitle(&format!("http://127.0.0.1:{port}/x.srt"))
+            .await
+            .is_err()
+    );
+    assert_eq!(egress.served(), 0);
+    for url in [
+        format!("https://127.0.0.1:{port}/x.srt"),
+        format!("https://subs.evil:{port}/x.srt"),
+        "https://lan.evil/x.srt".to_string(),
+    ] {
+        assert!(client.download_subtitle(&url).await.is_err(), "{url}");
+    }
+    // Each went to the guard, and none reached this computer's listener.
+    assert_eq!(egress.served(), 3);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), target.accept())
+            .await
+            .is_err()
+    );
+}

@@ -649,7 +649,7 @@ pub async fn run(
     let loading = crate::pipeline::loading::LoadStages::default();
     // The addons, asked by the routes and (for their subtitles) by the clips.
     let addon_client = Arc::new(crate::addons::AddonClient::new(Arc::new(
-        crate::addons::ReqwestAddonHttp::new()?,
+        crate::addons::ReqwestAddonHttp::new(&egress.url())?,
     )));
     let addon_subtitles = crate::addons::subtitles::SubtitleSource {
         client: Arc::clone(&addon_client),

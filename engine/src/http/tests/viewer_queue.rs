@@ -200,3 +200,27 @@ async fn estimates_use_the_out_point_and_are_unknown_while_paused() {
         Value::Null
     );
 }
+
+#[tokio::test]
+async fn addon_posters_reach_viewers_only_through_the_poster_proxy() {
+    let h = Harness::new();
+    let poster = "https://posters.addon.example/p.jpg";
+    let playing = add_playing(&h, "https://example.com/now", Some(100.0), false);
+    on_air(&h, playing, Some(100.0), 0, false);
+    let queued = add(
+        &h,
+        item("https://example.com/a", Some(30.0), false, Some("1.1.1.1")),
+    );
+    let mut waiting = item("https://example.com/b", None, false, Some("1.1.1.1"));
+    waiting.status = ItemStatus::PendingApproval;
+    let waiting = add(&h, waiting);
+    for id in [playing, queued, waiting] {
+        h.with_db(|c| crate::db::set_thumbnail(c, id, poster).unwrap());
+    }
+    let body = state(&h, "1.1.1.1").await;
+    let proxied = "/api/poster?u=https%3A%2F%2Fposters.addon.example%2Fp.jpg";
+    assert_eq!(body["queue"][0]["thumb"], proxied);
+    assert_eq!(body["myRequests"][0]["thumb"], proxied);
+    assert_eq!(body["current"]["thumb"], proxied);
+    assert!(!body.to_string().contains(poster));
+}

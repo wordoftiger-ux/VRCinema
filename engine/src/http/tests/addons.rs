@@ -777,5 +777,9 @@ async fn viewers_get_posters_only_as_the_proxy_address() {
     let r = h
         .send(get("/api/channels/main/catalog/meta/movie/tt1").ip("5.5.5.5"))
         .await;
-    assert_eq!(r.json()["poster"], Value::Null, "a non-public picture is not handed out");
+    assert_eq!(
+        r.json()["poster"],
+        Value::Null,
+        "a non-public picture is not handed out"
+    );
 }

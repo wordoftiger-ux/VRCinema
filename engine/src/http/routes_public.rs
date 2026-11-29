@@ -137,6 +137,17 @@ pub(crate) fn public_thumb(item: &crate::db::QueueItem, kept: Option<&String>) -
         .filter(|u| crate::db::is_public_thumbnail(u))
 }
 
+/// [`public_thumb`] as the viewer's page loads it: a big video site's picture directly, any
+/// other (an addon's or a catalog's poster) only through the poster proxy, so the viewer's
+/// address never reaches the addon's picture host.
+fn viewer_thumb(
+    state: &AppState,
+    item: &crate::db::QueueItem,
+    kept: Option<&String>,
+) -> Option<String> {
+    public_thumb(item, kept).map(|u| super::routes_poster::viewer_picture(state, u))
+}
+
 /// What the request page's Queue and Now views need: `queue` (title, length, requester, picture,
 /// `mine` for this address, `startsInS`: seconds until it starts, `null` after an unknown
 /// length), `myRequests` (this address's requests awaiting approval) and the picture of the
@@ -187,7 +198,7 @@ fn add_viewer_queue(
             if let Value::Object(map) = &mut row {
                 map.insert(
                     "thumb".into(),
-                    json!(public_thumb(item, kept.get(&item.id))),
+                    json!(viewer_thumb(state, item, kept.get(&item.id))),
                 );
                 map.insert(
                     "mine".into(),
@@ -214,7 +225,7 @@ fn add_viewer_queue(
                     if let Value::Object(map) = &mut row {
                         map.insert(
                             "thumb".into(),
-                            json!(public_thumb(item, kept.get(&item.id))),
+                            json!(viewer_thumb(state, item, kept.get(&item.id))),
                         );
                     }
                     row
@@ -227,7 +238,7 @@ fn add_viewer_queue(
             .with_db(|c| QueueRepo::new(c).get(id))
             .ok()
             .flatten()
-            .and_then(|i| public_thumb(&i, kept.get(&id)));
+            .and_then(|i| viewer_thumb(state, &i, kept.get(&id)));
         cur.insert("thumb".into(), json!(thumb));
     }
 }

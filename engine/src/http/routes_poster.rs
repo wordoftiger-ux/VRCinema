@@ -284,11 +284,21 @@ mod tests {
         let p = PosterProxy::default();
         let picture = Bytes::from(vec![0u8; MAX_BYTES]);
         for n in 0..12 {
-            p.keep(&format!("https://a.example/{n}.jpg"), "image/jpeg", picture.clone());
+            p.keep(
+                &format!("https://a.example/{n}.jpg"),
+                "image/jpeg",
+                picture.clone(),
+            );
         }
         let kept = p.cache.lock().unwrap();
         assert!(kept.values().map(|p| p.bytes.len()).sum::<usize>() <= MAX_CACHED_BYTES);
-        assert!(kept.contains_key("https://a.example/11.jpg"), "the newest stays");
-        assert!(!kept.contains_key("https://a.example/0.jpg"), "the oldest went first");
+        assert!(
+            kept.contains_key("https://a.example/11.jpg"),
+            "the newest stays"
+        );
+        assert!(
+            !kept.contains_key("https://a.example/0.jpg"),
+            "the oldest went first"
+        );
     }
 }

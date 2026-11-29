@@ -90,17 +90,40 @@ pub trait AddonHttp: Send + Sync {
 }
 
 pub struct ReqwestAddonHttp {
+    /// The addons' own answers (manifests, catalogs, streams, subtitle lists): direct, since
+    /// the addon address is the owner's choice and may be on the home network.
     client: reqwest::Client,
+    /// Subtitle files, whose address an addon chooses: through the egress guard
+    /// ([`crate::egress`], every connection checked for a public address); redirects are
+    /// followed by `get_bytes` (https only, each hop through the guard again).
+    downloads: reqwest::Client,
 }
 
+/// Redirects one subtitle download follows.
+const MAX_REDIRECTS: usize = 5;
+
 impl ReqwestAddonHttp {
-    pub fn new() -> Result<Self, reqwest::Error> {
+    /// `egress`: the egress guard's address ([`crate::egress::EgressProxy::url`]).
+    pub fn new(egress: &str) -> Result<Self, reqwest::Error> {
+        let agent = concat!("VRCinema/", env!("CARGO_PKG_VERSION"));
         Ok(Self {
-            client: reqwest::Client::builder()
-                .user_agent(concat!("VRCinema/", env!("CARGO_PKG_VERSION")))
+            client: reqwest::Client::builder().user_agent(agent).build()?,
+            downloads: reqwest::Client::builder()
+                .user_agent(agent)
+                .proxy(reqwest::Proxy::all(egress)?)
+                .redirect(reqwest::redirect::Policy::none())
                 .build()?,
         })
     }
+}
+
+/// Where a subtitle download goes next: the `Location` of a redirect from `from`, https only
+/// (a redirect to anything else is refused before it is requested).
+pub fn redirect_target(from: &url::Url, location: &str) -> Result<url::Url, AddonError> {
+    from.join(location)
+        .ok()
+        .filter(|u| u.scheme() == "https" && u.host_str().is_some())
+        .ok_or_else(AddonError::invalid)
 }
 
 #[async_trait]
@@ -143,18 +166,35 @@ impl AddonHttp for ReqwestAddonHttp {
         timeout: Duration,
         max: usize,
     ) -> Result<Vec<u8>, AddonError> {
-        let mut response = self
-            .client
-            .get(url)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|_| AddonError::unreachable())?;
+        let mut at = url::Url::parse(url)
+            .ok()
+            .filter(|u| u.scheme() == "https" && u.host_str().is_some())
+            .ok_or_else(AddonError::invalid)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut hops = 0;
+        let mut response = loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let response = self
+                .downloads
+                .get(at.clone())
+                .timeout(left)
+                .send()
+                .await
+                .map_err(|_| AddonError::unreachable())?;
+            if !response.status().is_redirection() {
+                break response;
+            }
+            hops += 1;
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .filter(|_| hops <= MAX_REDIRECTS)
+                .ok_or_else(AddonError::unreachable)?;
+            at = redirect_target(&at, location)?;
+        };
         if !response.status().is_success() {
             return Err(AddonError::unreachable());
-        }
-        if response.url().scheme() != "https" {
-            return Err(AddonError::invalid());
         }
         if response.content_length().is_some_and(|n| n > max as u64) {
             return Err(AddonError::invalid());
