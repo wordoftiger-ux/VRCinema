@@ -22,7 +22,7 @@ use vrcinema::i18n::{Lang, Msg, error_msg, system_lang, t};
 const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 const ARG_AUTOSTART: &str = "--autostart";
 const ARG_AFTER_UPDATE: &str = "--after-update";
-/// Tests and the manual update check: where to ask for releases instead of GitHub.
+/// Tests and the manual update check (debug builds): where to ask for releases instead of GitHub.
 const UPDATE_API_ENV: &str = "VRCINEMA_UPDATE_API_URL";
 /// How many times to wait for the old program to go away after an update (each wait ~5 s).
 const AFTER_UPDATE_WAITS: usize = 4;
@@ -313,7 +313,9 @@ fn engine_options() -> AppOptions {
         self_update: cfg!(windows),
         ..AppOptions::default()
     };
-    if let Some(url) = std::env::var_os(UPDATE_API_ENV).and_then(|v| v.into_string().ok())
+    // Debug builds only: a release asks GitHub and nothing an environment variable names.
+    if cfg!(debug_assertions)
+        && let Some(url) = std::env::var_os(UPDATE_API_ENV).and_then(|v| v.into_string().ok())
         && !url.is_empty()
     {
         options.update_api_url = url;

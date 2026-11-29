@@ -1,5 +1,5 @@
 //! The `public/` pages embedded in the binary. `VRCINEMA_PUBLIC_DIR` serves them from disk
-//! instead (development).
+//! instead (development; debug builds only).
 
 use std::borrow::Cow;
 use std::path::{Component, Path};
@@ -36,8 +36,17 @@ fn is_safe(path: &str) -> bool {
 
 /// File content and MIME type of `path` (relative to `public/`, e.g. `app/main.js`).
 pub fn asset(path: &str) -> Option<(Cow<'static, [u8]>, &'static str)> {
-    let dir = std::env::var_os("VRCINEMA_PUBLIC_DIR").filter(|d| !d.is_empty());
-    asset_from(path, dir.as_deref().map(Path::new))
+    asset_from(path, public_dir().as_deref().map(Path::new))
+}
+
+/// `VRCINEMA_PUBLIC_DIR` (development): honoured only by a debug build, so a release cannot be
+/// made to serve another interface by an environment variable.
+fn public_dir() -> Option<std::ffi::OsString> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("VRCINEMA_PUBLIC_DIR").filter(|d| !d.is_empty())
+    } else {
+        None
+    }
 }
 
 fn asset_from(path: &str, dir: Option<&Path>) -> Option<(Cow<'static, [u8]>, &'static str)> {
