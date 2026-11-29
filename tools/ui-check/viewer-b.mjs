@@ -62,7 +62,7 @@ async function open(viewport, locale = 'en-US') {
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => m.type() === 'error' && !m.text().includes('status of 4') && errors.push(m.text()));
+  page.on('console', (m) => m.type() === 'error' && !m.text().includes('status of 4') && !m.text().includes('status of 503') && errors.push(m.text()));
   await page.goto(`${base}/`);
   await page.waitForSelector('.v-now');
   return { page, errors, ctx };
@@ -124,7 +124,10 @@ try {
   check(JSON.stringify(await page.locator('.v-film-sechead').allInnerTexts().then((a) => a.map((x) => x.toLowerCase()))) === '["films","series"]', 'Find a film: two sections, Films then Series');
   check((await page.locator('.v-film-sec[data-kind=movie] .v-film-row').count()) === 1 && (await page.locator('.v-film-sec[data-kind=series] .v-film-row').count()) === 1, 'each result sits in its own section');
   const filmImg = page.locator('.v-film-sec[data-kind=movie] .v-film-pic img');
+  // The proxy is busy the first time (the fake answers 503 once): the page asks once more.
+  await waitFor(() => filmImg.count().then((n) => n === 1).then((ok) => ok && filmImg.evaluate((i) => i.complete && i.naturalWidth > 0)), 'the poster loaded on the second try', 9000);
   check((await filmImg.count()) === 1, 'the film result has a poster');
+  check((await call('/__test/requests')).filter((r) => r.path === '/api/poster').length >= 2, 'a busy poster was asked for once more');
   check((await filmImg.getAttribute('src')).startsWith('/api/poster?u='), 'the poster goes through the engine proxy', await filmImg.getAttribute('src'));
   check((await filmImg.getAttribute('loading')) === 'lazy', 'the poster is lazy');
   await waitFor(async () => (await call('/__test/requests')).some((r) => r.path === '/api/poster'), 'the browser asked the proxy for the poster');

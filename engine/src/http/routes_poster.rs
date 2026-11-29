@@ -33,6 +33,10 @@ const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ALLOWED: usize = 2048;
 /// Fetches running at once.
 const PARALLEL: usize = 4;
+/// How long a fetch waits for one of those when they are all busy.
+const SLOT_WAIT: Duration = Duration::from_secs(10);
+/// Fetches that may wait at once (more are refused as busy).
+const MAX_WAITING: usize = 32;
 /// One fetch (connect to last byte).
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pictures one address may ask for per minute.
@@ -49,6 +53,7 @@ pub struct PosterProxy {
     allowed: Mutex<(HashSet<String>, VecDeque<String>)>,
     cache: Mutex<HashMap<String, Picture>>,
     work: tokio::sync::Semaphore,
+    waiting: std::sync::atomic::AtomicUsize,
     limiter: Mutex<RateLimiter>,
 }
 
@@ -58,6 +63,7 @@ impl Default for PosterProxy {
             allowed: Mutex::default(),
             cache: Mutex::default(),
             work: tokio::sync::Semaphore::new(PARALLEL),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
             limiter: Mutex::new(RateLimiter::new(
                 PER_MINUTE,
                 Duration::from_secs(60),
@@ -68,6 +74,22 @@ impl Default for PosterProxy {
 }
 
 impl PosterProxy {
+    /// One of the [`PARALLEL`] fetch slots: when all are busy the fetch waits in a short queue
+    /// (at most [`MAX_WAITING`], up to `wait`); `None`: still busy.
+    async fn slot(&self, wait: Duration) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        use std::sync::atomic::Ordering;
+        if let Ok(slot) = self.work.try_acquire() {
+            return Some(slot);
+        }
+        if self.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        let slot = tokio::time::timeout(wait, self.work.acquire()).await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        slot.ok()?.ok()
+    }
+
     /// The page address of `url` (which the page may now ask for).
     pub fn allow(&self, url: &str) -> String {
         let mut guard = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -186,14 +208,20 @@ async fn poster(State(state): State<AppState>, ctx: Ctx, Query(q): Query<PosterQ
     let found = match proxy.cached(&q.u) {
         Some(hit) => Some(hit),
         None => {
-            let Ok(_slot) = proxy.work.try_acquire() else {
+            let Some(_slot) = proxy.slot(SLOT_WAIT).await else {
                 return refuse(StatusCode::SERVICE_UNAVAILABLE, "server_busy");
             };
-            let fetched = fetch(&state, &q.u).await;
-            if let Some((kind, bytes)) = &fetched {
-                proxy.keep(&q.u, kind, bytes.clone());
+            // A fetch it waited behind may have brought the same picture.
+            match proxy.cached(&q.u) {
+                Some(hit) => Some(hit),
+                None => {
+                    let fetched = fetch(&state, &q.u).await;
+                    if let Some((kind, bytes)) = &fetched {
+                        proxy.keep(&q.u, kind, bytes.clone());
+                    }
+                    fetched
+                }
             }
-            fetched
         }
     };
     let Some((kind, bytes)) = found else {
@@ -259,6 +287,32 @@ pub(crate) fn viewer_picture(state: &AppState, url: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn poster_fetches_beyond_the_limit_wait_for_a_slot() {
+        let p = PosterProxy::default();
+        let busy: Vec<_> = (0..PARALLEL)
+            .map(|_| p.work.try_acquire().unwrap())
+            .collect();
+        // All busy: it waits, then gives up.
+        assert!(p.slot(Duration::from_millis(30)).await.is_none());
+        assert_eq!(p.waiting.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // A slot freed while it waits is taken.
+        let (got, ()) = tokio::join!(p.slot(Duration::from_secs(5)), async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            drop(busy);
+        });
+        assert!(got.is_some());
+        // The queue is short: past MAX_WAITING it is busy at once.
+        let _all: Vec<_> = (0..PARALLEL - 1)
+            .map(|_| p.work.try_acquire().unwrap())
+            .collect();
+        p.waiting
+            .store(MAX_WAITING, std::sync::atomic::Ordering::SeqCst);
+        let started = Instant::now();
+        assert!(p.slot(Duration::from_secs(5)).await.is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn only_raster_images_are_served() {

@@ -102,6 +102,8 @@ const TYPES = {
 export function startFakeEngine(port = 8193, { hlsDir = null, hlsDir2 = null, previewFile = null } = {}) {
   if (port === 8080) throw new Error('never port 8080');
   let requests = [];
+  /** Poster addresses asked for once (the next ask is served). */
+  const postersAsked = new Set();
   /** When the live list started to grow (its first request after a reset). */
   let liveStartedAt = null;
   let uploads = [];
@@ -1473,6 +1475,11 @@ torrent`, torrent: true });
     }
     if (path === '/api/poster' && req.method === 'GET') {
       if (!String(url.searchParams.get('u') ?? '').startsWith('https://addons.example/')) return coded(res, 404, 'not_found', 'Not found.');
+      // Like a busy proxy: the first ask for each picture waits too long (the page tries once more).
+      if (!postersAsked.has(url.searchParams.get('u'))) {
+        postersAsked.add(url.searchParams.get('u'));
+        return coded(res, 503, 'server_busy', 'Busy.');
+      }
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
       return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
     }
