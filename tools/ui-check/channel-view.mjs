@@ -205,7 +205,7 @@ try {
   await page.click('.qi[data-id="8"]', { button: 'right' });
   await page.waitForSelector('.menu [role=menuitem]');
   const items = await page.$$eval('.menu [role=menuitem]', (els) => els.map((e) => [e.textContent.trim(), e.getAttribute('aria-disabled')]));
-  check(JSON.stringify(items) === JSON.stringify([['Play now', 'false'], ['Move to the top', 'true'], ['Move up', 'true'], ['Move down', 'false'], ['Copy link', 'false'], ['Trim…', 'false'], ['Start at…', 'false'], ['Remove from the queue', 'false'], ['Remove all from this viewer', 'false']]), 'right click opens the menu (the first row cannot go to the top or up)', items);
+  check(JSON.stringify(items) === JSON.stringify([['Play now', 'false'], ['Move to the top', 'true'], ['Move up', 'true'], ['Move down', 'false'], ['Copy link', 'false'], ['Trim…', 'false'], ['Start at…', 'false'], ['Audio and subtitles…', 'true'], ['Remove from the queue', 'false'], ['Remove all from this viewer', 'false']]), 'right click opens the menu (the first row cannot go to the top or up)', items);
   check((await page.$eval('.menu', (e) => e.getAttribute('aria-label'))) === 'Video menu', 'the menu has an accessible name');
   await page.screenshot({ path: join(shots, 'after-channel-menu-en.png') });
   m = await mark();
@@ -216,7 +216,7 @@ try {
   await page.focus('.qi[data-id="10"]');
   await page.keyboard.press('ContextMenu');
   await page.waitForSelector('.menu');
-  check((await page.$$('.menu [role=menuitem]')).length === 9, 'the Menu key opens the menu of the focused row');
+  check((await page.$$('.menu [role=menuitem]')).length === 10, 'the Menu key opens the menu of the focused row');
   await page.keyboard.press('Escape');
   check(await page.evaluate(() => document.activeElement?.dataset.id === '10'), 'focus returns to the row when the menu closes', await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)));
   await page.keyboard.press('Shift+F10');
@@ -306,7 +306,7 @@ try {
   // Kasia's video (her film is on air too): remove both and block her device.
   m = await mark();
   await page.click('.qi[data-id="10"]', { button: 'right' });
-  await page.click('.menu [role=menuitem]:nth-child(11)'); // 9 items + 2 separators
+  await page.click('.menu [role=menuitem]:nth-child(12)'); // 10 items + 2 separators
   await page.waitForSelector('.dialog [data-also-block]');
   a = (await actionsSince(m)).find((x) => x.path.endsWith('/remove-requester'));
   check(a?.body.dryRun === true && a.body.itemId === 10, 'the dialog first asks the engine what would go (dryRun)', a);
