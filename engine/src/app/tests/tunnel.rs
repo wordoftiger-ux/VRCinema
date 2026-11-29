@@ -745,7 +745,10 @@ async fn updating_cloudflared_restarts_the_tunnel_on_the_new_program() {
         );
         options.tunnel_timings = fast_tunnel();
         options.tool_sources.cloudflared_base = format!("{base}/cf");
-        options.tool_sources.cloudflared_release_api = format!("{base}/cf-api");
+        options.tool_sources.pins.insert(
+            crate::tools::Tool::Cloudflared,
+            hex(&std::fs::read(fake_program()).unwrap()),
+        );
     })
     .await;
     let cookie = app.window_cookie().await;
@@ -1124,21 +1127,10 @@ fn stage_two_home(home: &Path, first_run_completed: bool) {
     .unwrap();
 }
 
-/// The fake cloudflared as a release on a local server (with its checksum in the notes).
+/// The fake cloudflared as a release on a local server (its checksum is pinned by the test).
 fn publish_fake_cloudflared(server: &TestServer) {
     let program = std::fs::read(fake_program()).unwrap();
-    server.put("cf/cloudflared-windows-amd64.exe", program.clone());
-    server.put(
-        "cf-api",
-        json!({
-            "tag_name": "2099.1.0",
-            "body": format!(
-                "## Release\n| File | SHA256 |\n|---|---|\n| cloudflared-windows-amd64.exe | {} |\n",
-                hex(&program)
-            ),
-        })
-        .to_string(),
-    );
+    server.put("cf/cloudflared-windows-amd64.exe", program);
 }
 
 async fn tunnel_view(app: &App, cookie: &str) -> Value {
@@ -1179,7 +1171,10 @@ async fn an_upgrade_without_cloudflared_downloads_it_unprompted_and_goes_online(
         stage_two_home(home, true);
         options.tunnel_timings = fast_tunnel();
         options.tool_sources.cloudflared_base = format!("{base}/cf");
-        options.tool_sources.cloudflared_release_api = format!("{base}/cf-api");
+        options.tool_sources.pins.insert(
+            crate::tools::Tool::Cloudflared,
+            hex(&std::fs::read(fake_program()).unwrap()),
+        );
     })
     .await;
     let cookie = app.window_cookie().await;
@@ -1213,7 +1208,10 @@ async fn while_cloudflared_downloads_the_tunnel_says_so() {
     let app = App::start_with(|home, options| {
         stage_two_home(home, true);
         options.tool_sources.cloudflared_base = format!("{base}/cf");
-        options.tool_sources.cloudflared_release_api = format!("{base}/cf-api");
+        options.tool_sources.pins.insert(
+            crate::tools::Tool::Cloudflared,
+            hex(&std::fs::read(fake_program()).unwrap()),
+        );
     })
     .await;
     let cookie = app.window_cookie().await;
@@ -1267,7 +1265,10 @@ async fn a_failed_cloudflared_download_is_tried_again_later() {
         stage_two_home(home, true);
         options.tunnel_timings = fast_tunnel();
         options.tool_sources.cloudflared_base = format!("{base}/cf");
-        options.tool_sources.cloudflared_release_api = format!("{base}/cf-api");
+        options.tool_sources.pins.insert(
+            crate::tools::Tool::Cloudflared,
+            hex(&std::fs::read(fake_program()).unwrap()),
+        );
         options.cloudflared_retry = Duration::from_secs(1);
     })
     .await;

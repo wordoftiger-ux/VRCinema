@@ -374,7 +374,6 @@ async fn a_cloudflared_update_and_the_wizard_never_run_together() {
     let base = format!("http://{}", silent.local_addr().unwrap());
     let app = App::start_with(|_, o| {
         o.tool_sources.cloudflared_base = base.clone();
-        o.tool_sources.cloudflared_release_api = format!("{base}/release-api");
     })
     .await;
     let cookie = app.window_cookie().await;

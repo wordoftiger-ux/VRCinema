@@ -73,7 +73,7 @@ impl Tool {
     /// Arguments that make the tool print its version.
     fn version_args(self) -> &'static [&'static str] {
         match self {
-            Tool::YtDlp => &["--version"],
+            Tool::YtDlp => &["--ignore-config", "--no-plugin-dirs", "--version"],
             Tool::Ffmpeg => &["-hide_banner", "-version"],
             Tool::Deno => &["--version"],
             Tool::Cloudflared => &["--version"],
@@ -89,31 +89,33 @@ pub struct ToolSources {
     pub ffmpeg_base: String,
     pub deno_base: String,
     pub cloudflared_base: String,
-    /// "Latest release" API of cloudflared: its description is the only place with checksums.
-    pub cloudflared_release_api: String,
+    /// SHA-256 values used instead of the pinned ones of [`Platform::asset`] (tests serving
+    /// their own files; never set in the app).
+    pub pins: BTreeMap<Tool, String>,
 }
 
 impl Default for ToolSources {
     fn default() -> Self {
+        let github =
+            |repo: &str, tag: &str| format!("https://github.com/{repo}/releases/download/{tag}");
         ToolSources {
             ytdlp_base: "https://github.com/yt-dlp/yt-dlp/releases/latest/download".into(),
-            ffmpeg_base: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest".into(),
-            deno_base: "https://github.com/denoland/deno/releases/latest/download".into(),
-            cloudflared_base: "https://github.com/cloudflare/cloudflared/releases/latest/download"
-                .into(),
-            cloudflared_release_api:
-                "https://api.github.com/repos/cloudflare/cloudflared/releases/latest".into(),
+            ffmpeg_base: github("BtbN/FFmpeg-Builds", platform::FFMPEG_RELEASE),
+            deno_base: github("denoland/deno", platform::DENO_RELEASE),
+            cloudflared_base: github("cloudflare/cloudflared", platform::CLOUDFLARED_RELEASE),
+            pins: BTreeMap::new(),
         }
     }
 }
 
-/// Where the checksum of a download is published.
+/// Where the checksum of a download comes from.
+#[derive(Debug)]
 enum Sums {
-    /// A sums file next to the download (missing file: install unverified; a file without an
-    /// entry for the download: failure).
+    /// A sums file next to the download; a missing file, or one without an entry for the
+    /// download, is a failure (nothing installs unverified).
     File(String),
-    /// The description of a GitHub release (no entry: install unverified).
-    ReleaseNotes(String),
+    /// The SHA-256 the download must have.
+    Pinned(String),
 }
 
 /// What to download for one tool.
@@ -135,11 +137,10 @@ impl ToolSources {
             Tool::Cloudflared => &self.cloudflared_base,
         }
         .trim_end_matches('/');
-        let sums = match asset.sums {
-            platform::SumsSource::File(name) => Sums::File(format!("{base}/{name}")),
-            platform::SumsSource::ReleaseNotes => {
-                Sums::ReleaseNotes(self.cloudflared_release_api.clone())
-            }
+        let sums = match (self.pins.get(&tool), asset.sums) {
+            (Some(pin), _) => Sums::Pinned(pin.to_ascii_lowercase()),
+            (None, platform::SumsSource::Pinned(sum)) => Sums::Pinned(sum.to_string()),
+            (None, platform::SumsSource::File(name)) => Sums::File(format!("{base}/{name}")),
         };
         Some(Download {
             file: asset.file,
@@ -349,30 +350,19 @@ impl ToolsManager {
         fs::create_dir_all(&download_dir)
             .msg_context(Msg::error("cannot_create_dir").arg("path", download_dir.display()))?;
 
-        let unverified = || {
-            (self.log)(Msg::new("log.tools_no_checksums").arg("tool", tool.name()));
-            None
-        };
+        // Fail closed: a download installs only with a checksum it matches.
         let expected = match &source.sums {
-            Sums::File(url) => match download::fetch_text(&self.http, url).await {
-                Ok(Some(text)) => {
-                    let sum = download::parse_sums(&text, source.file);
-                    if sum.is_none() {
-                        return Err(msg_error(
-                            Msg::error("checksum_entry_missing").arg("file", source.file),
-                        ));
-                    }
-                    sum
+            Sums::Pinned(sum) => sum.clone(),
+            Sums::File(url) => match download::fetch_text(&self.http, url).await? {
+                Some(text) => download::parse_sums(&text, source.file).ok_or_else(|| {
+                    msg_error(Msg::error("checksum_entry_missing").arg("file", source.file))
+                })?,
+                None => {
+                    return Err(msg_error(
+                        Msg::error("checksums_missing").arg("tool", tool.name()),
+                    ));
                 }
-                Ok(None) => unverified(),
-                Err(e) => return Err(e),
             },
-            Sums::ReleaseNotes(api_url) => {
-                match download::fetch_release_notes_sum(&self.http, api_url, source.file).await {
-                    Some(sum) => Some(sum),
-                    None => unverified(),
-                }
-            }
         };
 
         let part = download_dir.join(format!("{}.part", source.file));
@@ -390,13 +380,10 @@ impl ToolsManager {
             self.set_progress(|p| p.phase = "download".into());
             download::download_file(&self.http, &source.url, &part, &mut on_progress).await?;
             self.set_progress(|p| p.phase = "verify".into());
-            let Some(expected) = &expected else {
-                break;
-            };
             let path = part.clone();
             let actual =
                 tokio::task::spawn_blocking(move || download::sha256_file(&path)).await??;
-            if &actual == expected {
+            if actual.eq_ignore_ascii_case(&expected) {
                 break;
             }
             // Corrupt data must not be resumed on the next attempt.
@@ -409,7 +396,7 @@ impl ToolsManager {
             return Err(msg_error(
                 Msg::error("checksum_mismatch")
                     .arg("file", source.file)
-                    .arg("expected", expected)
+                    .arg("expected", &expected)
                     .arg("actual", actual),
             ));
         }
@@ -491,13 +478,9 @@ mod tests {
         tools: PathBuf,
         _tmp: tempfile::TempDir,
         ytdlp: Vec<u8>,
+        ffmpeg_zip: Vec<u8>,
         deno_zip: Vec<u8>,
         cloudflared: Vec<u8>,
-    }
-
-    /// The JSON the "latest release" API answers with.
-    fn release_json(body: &str) -> String {
-        serde_json::json!({ "tag_name": "2099.1.0", "body": body }).to_string()
     }
 
     impl Fixture {
@@ -532,37 +515,17 @@ mod tests {
                     hex(&ytdlp)
                 ),
             );
-            server.put(
-                "ff/ffmpeg-master-latest-win64-gpl-shared.zip",
-                ffmpeg_zip.clone(),
-            );
-            server.put(
-                "ff/checksums.sha256",
-                format!(
-                    "{}  ffmpeg-master-latest-win64-gpl-shared.zip\n",
-                    hex(&ffmpeg_zip)
-                ),
-            );
+            let ffmpeg_file = Platform::WINDOWS_X64.asset(Tool::Ffmpeg).unwrap().file;
+            server.put(&format!("ff/{ffmpeg_file}"), ffmpeg_zip.clone());
             server.put("dn/deno-x86_64-pc-windows-msvc.zip", deno_zip.clone());
-            server.put(
-                "dn/deno-x86_64-pc-windows-msvc.zip.sha256sum",
-                format!("{}\n", hex(&deno_zip)),
-            );
             let cloudflared: Vec<u8> = (0..120_000).map(|i| (i % 239) as u8).collect();
             server.put("cf/cloudflared-windows-amd64.exe", cloudflared.clone());
-            server.put(
-                "cf-api",
-                release_json(&format!(
-                    "## Release\n| File | SHA256 |\n|---|---|\n| cloudflared-windows-386.exe | {} |\n| cloudflared-windows-amd64.exe | {} |\n",
-                    hex(b"other"),
-                    hex(&cloudflared)
-                )),
-            );
             Fixture {
                 server,
                 tools,
                 _tmp: tmp,
                 ytdlp,
+                ffmpeg_zip,
                 deno_zip,
                 cloudflared,
             }
@@ -574,7 +537,12 @@ mod tests {
                 ffmpeg_base: format!("{}/ff/", self.server.base),
                 deno_base: format!("{}/dn", self.server.base),
                 cloudflared_base: format!("{}/cf", self.server.base),
-                cloudflared_release_api: format!("{}/cf-api", self.server.base),
+                pins: [
+                    (Tool::Ffmpeg, hex(&self.ffmpeg_zip)),
+                    (Tool::Deno, hex(&self.deno_zip)),
+                    (Tool::Cloudflared, hex(&self.cloudflared)),
+                ]
+                .into(),
             }
         }
 
@@ -608,33 +576,28 @@ mod tests {
             &yt.sums,
             Sums::File(u) if u == "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
         ));
-        let ff = s.download(Tool::Ffmpeg, Platform::WINDOWS_X64).unwrap();
-        assert_eq!(
-            ff.url,
-            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+        // The others: one pinned release each, with the SHA-256 written in this program.
+        let pinned = |tool: Tool, url: &str| {
+            let d = s.download(tool, Platform::WINDOWS_X64).unwrap();
+            assert_eq!(d.url, url);
+            let platform::SumsSource::Pinned(sum) = Platform::WINDOWS_X64.asset(tool).unwrap().sums
+            else {
+                panic!("{tool:?} is not pinned");
+            };
+            assert!(matches!(&d.sums, Sums::Pinned(p) if p == sum));
+        };
+        pinned(
+            Tool::Ffmpeg,
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-N-128227-g4811625b5f-win64-gpl-shared.zip",
         );
-        assert!(matches!(&ff.sums, Sums::File(u) if u.ends_with("/latest/checksums.sha256")));
-        let dn = s.download(Tool::Deno, Platform::WINDOWS_X64).unwrap();
-        assert_eq!(
-            dn.url,
-            "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+        pinned(
+            Tool::Deno,
+            "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip",
         );
-        assert!(matches!(
-            &dn.sums,
-            Sums::File(u) if u.ends_with("deno-x86_64-pc-windows-msvc.zip.sha256sum")
-        ));
-        let cf = s
-            .download(Tool::Cloudflared, Platform::WINDOWS_X64)
-            .unwrap();
-        assert_eq!(
-            cf.url,
-            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+        pinned(
+            Tool::Cloudflared,
+            "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe",
         );
-        assert!(matches!(
-            &cf.sums,
-            Sums::ReleaseNotes(u)
-                if u == "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
-        ));
     }
 
     #[tokio::test]
@@ -769,13 +732,10 @@ mod tests {
             fs::write(f.tools.join(n), c).unwrap();
         }
         let bad = b"not a zip at all".to_vec();
-        f.server
-            .put("ff/ffmpeg-master-latest-win64-gpl-shared.zip", bad.clone());
-        f.server.put(
-            "ff/checksums.sha256",
-            format!("{}  ffmpeg-master-latest-win64-gpl-shared.zip\n", hex(&bad)),
-        );
-        assert!(f.manager().update(Tool::Ffmpeg).await.is_err());
+        let file = Platform::WINDOWS_X64.asset(Tool::Ffmpeg).unwrap().file;
+        f.server.put(&format!("ff/{file}"), bad.clone());
+        let m = pinned_manager(&f, Tool::Ffmpeg, hex(&bad));
+        assert!(m.update(Tool::Ffmpeg).await.is_err());
         assert_eq!(fs::read(f.tools.join("ffmpeg.exe")).unwrap(), b"OLD1");
         assert_eq!(fs::read(f.tools.join("avcodec-61.dll")).unwrap(), b"OLD3");
         assert!(!f.tools.join("avcodec-62.dll").exists());
@@ -813,25 +773,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_sums_file_installs_without_verification() {
+    async fn a_missing_sums_file_fails_and_installs_nothing() {
         let f = Fixture::new().await;
-        // Deno's sums are published nowhere in this scenario.
+        fs::write(f.tools.join("yt-dlp.exe"), b"OLD-WORKING").unwrap();
+        // yt-dlp's sums are gone from its release in this scenario.
         let server = &f.server;
-        let m = ToolsManager::with_sources(
-            f.tools.clone(),
-            reqwest::Client::new(),
-            ToolSources {
-                deno_base: format!("{}/dn-nosums", server.base),
-                ..f.sources()
-            },
-        )
-        .with_platform(Platform::WINDOWS_X64);
-        server.put(
-            "dn-nosums/deno-x86_64-pc-windows-msvc.zip",
-            f.deno_zip.clone(),
+        server.fail_with("yt/SHA2-256SUMS", 404);
+        let m = f.manager();
+        let err = m.update(Tool::YtDlp).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "yt-dlp publishes no checksums for this download: not installed."
         );
-        m.update(Tool::Deno).await.unwrap();
-        assert_eq!(fs::read(f.tools.join("deno.exe")).unwrap(), b"DENO");
+        assert_eq!(
+            fs::read(f.tools.join("yt-dlp.exe")).unwrap(),
+            b"OLD-WORKING"
+        );
+        assert!(
+            !server
+                .requested_paths()
+                .contains(&"yt/yt-dlp.exe".to_string()),
+            "must not even download"
+        );
     }
 
     #[tokio::test]
@@ -925,10 +888,18 @@ mod tests {
         );
     }
 
-    // ---------- cloudflared ----------
+    // ---------- pinned tools (cloudflared, Deno, ffmpeg) ----------
+
+    /// A manager whose pinned checksum of `tool` is `sum`.
+    fn pinned_manager(f: &Fixture, tool: Tool, sum: String) -> ToolsManager {
+        let mut sources = f.sources();
+        sources.pins.insert(tool, sum);
+        ToolsManager::with_sources(f.tools.clone(), reqwest::Client::new(), sources)
+            .with_platform(Platform::WINDOWS_X64)
+    }
 
     #[tokio::test]
-    async fn cloudflared_with_a_checksum_in_the_release_notes_is_verified() {
+    async fn a_pinned_tool_is_verified_against_its_pin_without_asking_anyone() {
         let f = Fixture::new().await;
         let (m, log) = f.manager_with_log();
         m.update(Tool::Cloudflared).await.unwrap();
@@ -938,105 +909,33 @@ mod tests {
         );
         assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
         assert_eq!(fs::read_dir(f.tools.join(".download")).unwrap().count(), 0);
-        let paths = f.server.requested_paths();
-        assert!(paths.contains(&"cf-api".to_string()), "{paths:?}");
+        assert_eq!(
+            f.server.requested_paths(),
+            ["cf/cloudflared-windows-amd64.exe"],
+            "the program only: no sums file, no release notes"
+        );
         let versions: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(f.tools.join("versions.json")).unwrap())
                 .unwrap();
         assert_eq!(versions["cloudflared"]["version"], "unknown");
-        assert!(m.status().tools.iter().any(|t| t.tool == Tool::Cloudflared
-            && t.installed
-            && t.version.as_deref() == Some("unknown")));
     }
 
     #[tokio::test]
-    async fn cloudflared_checksum_mismatch_is_rejected_and_the_old_file_stays() {
+    async fn a_pinned_file_changed_by_its_publisher_is_refused_and_the_old_one_stays() {
         let f = Fixture::new().await;
-        fs::write(f.tools.join("cloudflared.exe"), b"OLD-WORKING").unwrap();
-        f.server.put(
-            "cf-api",
-            release_json(&format!(
-                "cloudflared-windows-amd64.exe: {}",
-                hex(b"something else")
-            )),
-        );
-        let m = f.manager();
-        let err = m.update(Tool::Cloudflared).await.unwrap_err();
-        assert!(err.to_string().contains("checksum"), "{err}");
-        assert_eq!(
-            fs::read(f.tools.join("cloudflared.exe")).unwrap(),
-            b"OLD-WORKING"
-        );
-        assert!(m.progress().borrow().error.is_some());
-        assert_eq!(fs::read_dir(f.tools.join(".download")).unwrap().count(), 0);
-        assert!(!f.tools.join("versions.json").exists());
-    }
-
-    #[tokio::test]
-    async fn cloudflared_installs_unverified_when_no_checksum_is_published() {
-        // (api answer, description of the scenario)
-        let f = Fixture::new().await;
-        let cases = [
-            (
-                "notes without the file",
-                Some(release_json(&format!(
-                    "{}  cloudflared-linux-amd64\n",
-                    hex(b"x")
-                ))),
-                None,
-            ),
-            (
-                "line with two hashes",
-                Some(release_json(&format!(
-                    "cloudflared-windows-amd64.exe {} {}",
-                    hex(b"a"),
-                    hex(b"b")
-                ))),
-                None,
-            ),
-            ("API answers 404", None, Some(404)),
-            ("API answers 500", None, Some(500)),
-            ("API answers garbage", Some("not json".to_string()), None),
-        ];
-        for (what, body, fail) in cases {
-            let _ = fs::remove_file(f.tools.join("cloudflared.exe"));
-            match (&body, fail) {
-                (Some(b), _) => f.server.put("cf-api", b.clone()),
-                (None, Some(code)) => f.server.fail_with("cf-api", code),
-                _ => unreachable!(),
-            }
-            let (m, log) = f.manager_with_log();
-            m.update(Tool::Cloudflared)
-                .await
-                .unwrap_or_else(|e| panic!("{what}: {e:#}"));
-            assert_eq!(
-                fs::read(f.tools.join("cloudflared.exe")).unwrap(),
-                f.cloudflared,
-                "{what}"
-            );
-            let lines = log.lock().unwrap().clone();
-            assert_eq!(lines.len(), 1, "{what}: {lines:?}");
-            assert!(
-                lines[0].contains("cloudflared") && lines[0].contains("without verification"),
-                "{what}: {lines:?}"
-            );
+        for (tool, exe) in [
+            (Tool::Cloudflared, "cloudflared.exe"),
+            (Tool::Deno, "deno.exe"),
+            (Tool::Ffmpeg, "ffmpeg.exe"),
+        ] {
+            fs::write(f.tools.join(exe), b"OLD-WORKING").unwrap();
+            let m = pinned_manager(&f, tool, hex(b"what the release had when it was pinned"));
+            let err = m.update(tool).await.unwrap_err();
+            assert!(err.to_string().contains("checksum"), "{tool:?}: {err}");
+            assert_eq!(fs::read(f.tools.join(exe)).unwrap(), b"OLD-WORKING");
+            assert!(m.progress().borrow().error.is_some());
+            assert_eq!(fs::read_dir(f.tools.join(".download")).unwrap().count(), 0);
         }
-    }
-
-    #[tokio::test]
-    async fn cloudflared_unreachable_api_still_installs_unverified() {
-        let f = Fixture::new().await;
-        let m = ToolsManager::with_sources(
-            f.tools.clone(),
-            reqwest::Client::new(),
-            ToolSources {
-                cloudflared_release_api: "http://127.0.0.1:9/api".into(),
-                ..f.sources()
-            },
-        )
-        .with_platform(Platform::WINDOWS_X64)
-        .with_log(std::sync::Arc::new(|_: Msg| {}));
-        m.update(Tool::Cloudflared).await.unwrap();
-        assert!(f.tools.join("cloudflared.exe").is_file());
+        assert!(!f.tools.join("versions.json").exists());
     }
 }

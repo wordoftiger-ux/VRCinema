@@ -75,7 +75,7 @@ fn test_options(tmp: &Path) -> AppOptions {
             ffmpeg_base: NOWHERE.into(),
             deno_base: NOWHERE.into(),
             cloudflared_base: NOWHERE.into(),
-            cloudflared_release_api: format!("{NOWHERE}/release-api"),
+            pins: Default::default(),
         },
         fake_resolver: Some(fake),
         // Never the owner's real `%USERPROFILE%\.cloudflared`.
@@ -1251,7 +1251,7 @@ async fn a_second_tools_job_is_409_while_one_runs() {
             ffmpeg_base: base.clone(),
             deno_base: base.clone(),
             cloudflared_base: base.clone(),
-            cloudflared_release_api: format!("{base}/release-api"),
+            pins: Default::default(),
         };
     })
     .await;
@@ -1313,22 +1313,12 @@ async fn installing_tools_from_the_local_server_updates_status_and_settings() {
     let deno_zip = build_zip(&[("deno.exe", b"DENO")]);
     server.put("yt/yt-dlp.exe", ytdlp.clone());
     server.put("yt/SHA2-256SUMS", format!("{}  yt-dlp.exe\n", hex(&ytdlp)));
-    server.put(
-        "ff/ffmpeg-master-latest-win64-gpl-shared.zip",
-        ffmpeg_zip.clone(),
-    );
-    server.put(
-        "ff/checksums.sha256",
-        format!(
-            "{}  ffmpeg-master-latest-win64-gpl-shared.zip\n",
-            hex(&ffmpeg_zip)
-        ),
-    );
+    let ffmpeg_file = crate::tools::Platform::current()
+        .asset(crate::tools::Tool::Ffmpeg)
+        .unwrap()
+        .file;
+    server.put(&format!("ff/{ffmpeg_file}"), ffmpeg_zip.clone());
     server.put("dn/deno-x86_64-pc-windows-msvc.zip", deno_zip.clone());
-    server.put(
-        "dn/deno-x86_64-pc-windows-msvc.zip.sha256sum",
-        format!("{}\n", hex(&deno_zip)),
-    );
     server.put("cf/cloudflared-windows-amd64.exe", b"CLOUDFLARED".to_vec());
     let base = server.base.clone();
     let app = App::start_with(|_, o| {
@@ -1337,7 +1327,12 @@ async fn installing_tools_from_the_local_server_updates_status_and_settings() {
             ffmpeg_base: format!("{base}/ff"),
             deno_base: format!("{base}/dn"),
             cloudflared_base: format!("{base}/cf"),
-            cloudflared_release_api: format!("{base}/cf-api"),
+            pins: [
+                (crate::tools::Tool::Ffmpeg, hex(&ffmpeg_zip)),
+                (crate::tools::Tool::Deno, hex(&deno_zip)),
+                (crate::tools::Tool::Cloudflared, hex(b"CLOUDFLARED")),
+            ]
+            .into(),
         };
     })
     .await;

@@ -265,6 +265,34 @@ mod tests {
         xz.finish().unwrap()
     }
 
+    #[test]
+    fn tar_links_are_never_unpacked() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut file = tar::Header::new_gnu();
+        file.set_size(2);
+        file.set_mode(0o4755);
+        file.set_cksum();
+        tar.append_data(&mut file, "x/bin/ffmpeg", &b"ok"[..])
+            .unwrap();
+        for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(kind);
+            link.set_size(0);
+            tar.append_link(&mut link, format!("x/bin/{kind:?}"), "/etc/passwd")
+                .unwrap();
+        }
+        let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+        std::io::Write::write_all(&mut xz, &tar.into_inner().unwrap()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.tar.xz");
+        fs::write(&archive, xz.finish().unwrap()).unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        crate::setup::extract_tar_xz(&archive, &out).unwrap();
+        assert_eq!(dir_names(&out.join("x/bin")), ["ffmpeg"]);
+        assert_eq!(fs::read(out.join("x/bin/ffmpeg")).unwrap(), b"ok");
+    }
+
     /// Linux (tested on any system): the static ffmpeg build gives just its two programs, the
     /// other tools have no `.exe`; on unix they are made executable.
     #[test]

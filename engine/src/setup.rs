@@ -91,7 +91,21 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
 /// Unpacks a `.tar.xz` archive (the Linux ffmpeg builds); entries leaving `dest` are skipped.
 pub(crate) fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<()> {
     let file = fs::File::open(archive)?;
-    tar::Archive::new(xz2::read::XzDecoder::new(file)).unpack(dest)?;
+    let mut tar = tar::Archive::new(xz2::read::XzDecoder::new(file));
+    tar.set_preserve_permissions(false);
+    tar.set_unpack_xattrs(false);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        // Plain files and folders only: a link could point anywhere on the disk.
+        if !matches!(
+            entry.header().entry_type(),
+            tar::EntryType::Regular | tar::EntryType::Directory
+        ) {
+            continue;
+        }
+        // `unpack_in` skips entries leaving `dest` (`..`, absolute paths).
+        entry.unpack_in(dest)?;
+    }
     Ok(())
 }
 

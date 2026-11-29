@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
             ffmpeg_base: base.clone(),
             deno_base: base.clone(),
             cloudflared_base: base.clone(),
-            cloudflared_release_api: format!("{base}/release-api"),
+            pins: Default::default(),
         },
         // Never the owner's real `%USERPROFILE%\.cloudflared`: one inside the temporary home.
         named_tunnel: NamedOptions {
