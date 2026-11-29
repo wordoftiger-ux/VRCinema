@@ -1,5 +1,5 @@
 //! The 2026-11-29 audit's network fixes: limit keys by /64, forwarding headers only from this
-//! computer, the global login ceiling, the `Host` allowlist, the owner's writes only from the
+//! computer, the `Host` allowlist, the owner's writes only from the
 //! program's pages, and the security headers.
 
 use super::*;
@@ -98,17 +98,14 @@ async fn forwarded_addresses_count_only_from_this_computer() {
 }
 
 #[tokio::test]
-async fn too_many_failures_from_all_addresses_stop_every_login_for_a_while() {
+async fn failures_of_other_addresses_never_lock_the_owner_out() {
     let h = Harness::new();
     for n in 0..30 {
         let c = call("POST", "/api/admin/login").ip(&format!("10.0.{n}.1"));
         assert_eq!(login_from(&h, c, "zle").await, StatusCode::UNAUTHORIZED);
     }
     let c = call("POST", "/api/admin/login").ip("10.9.9.9");
-    assert_eq!(
-        login_from(&h, c, "tajne").await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -263,4 +260,17 @@ fn a_trickle_of_bytes_loses_its_upload_place() {
     assert!(too_slow(1024, Duration::from_secs(31)));
     assert!(!too_slow(MIN_BYTES_PER_S * 40, Duration::from_secs(40)));
     assert!(too_slow(MIN_BYTES_PER_S * 40 - 1, Duration::from_secs(40)));
+}
+
+#[tokio::test]
+async fn the_poster_route_serves_only_addresses_the_page_was_given() {
+    let h = Harness::new();
+    let res = h
+        .send(call("GET", "/api/poster?u=https%3A%2F%2Fevil.example%2Fp.jpg").ip("10.0.0.5"))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = h
+        .send(call("GET", "/api/poster?u=http%3A%2F%2F192.168.1.1%2Fp.jpg").ip("10.0.0.5"))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
 }

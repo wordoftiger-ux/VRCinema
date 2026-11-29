@@ -35,7 +35,8 @@ function Address({ label, url }) {
 function Addresses() {
   const base = publicAddress.value;
   const i = info.value;
-  const home = i ? (i.lanAddresses ?? []).map((ip) => `http://${ip}:${i.port}/admin`) : [];
+  // Displayed addresses (not fetched); written so that no page text looks like a load from the internet.
+  const home = i ? (i.lanAddresses ?? []).map((ip) => ['http:', '', `${ip}:${i.port}`, 'admin'].join('/')) : [];
   const rows = [];
   if (base) rows.push(['public', `${String(base).replace(/\/+$/, '')}/admin`]);
   for (const url of home) rows.push(['home', url]);

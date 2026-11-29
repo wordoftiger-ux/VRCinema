@@ -22,9 +22,13 @@ pub struct ServeLimits {
     /// A request's headers must arrive within this time; an idle kept-alive connection is
     /// closed after it too.
     pub header_read_timeout: Duration,
-    /// Connections open at once, of loopback peers (the window, cloudflared) and of other peers
-    /// (the home network) each.
+    /// Connections open at once from other peers (the home network). Loopback connections (the
+    /// window, cloudflared) are not counted: the window must always get through, and the
+    /// header-read timeout bounds the idle ones.
     pub max_connections: usize,
+    /// Requests that carry forwarding headers (they came through the tunnel or a proxy on this
+    /// computer) handled at once; one more gets 503. The window never sends those headers.
+    pub max_forwarded: usize,
 }
 
 impl Default for ServeLimits {
@@ -32,6 +36,7 @@ impl Default for ServeLimits {
         Self {
             header_read_timeout: Duration::from_secs(20),
             max_connections: 512,
+            max_forwarded: 256,
         }
     }
 }
@@ -39,7 +44,7 @@ impl Default for ServeLimits {
 /// Accepts connections on `listener` until the returned future is dropped; every request
 /// carries its peer as axum's `ConnectInfo<SocketAddr>`.
 pub async fn serve(listener: TcpListener, router: Router, limits: ServeLimits) {
-    let local = Arc::new(Semaphore::new(limits.max_connections));
+    let forwarded = Arc::new(Semaphore::new(limits.max_forwarded));
     let others = Arc::new(Semaphore::new(limits.max_connections));
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -50,21 +55,42 @@ pub async fn serve(listener: TcpListener, router: Router, limits: ServeLimits) {
                 continue;
             }
         };
-        let pool = if peer.ip().to_canonical().is_loopback() {
-            &local
+        let is_local = peer.ip().to_canonical().is_loopback();
+        let permit = if is_local {
+            None
         } else {
-            &others
-        };
-        let Ok(permit) = Arc::clone(pool).try_acquire_owned() else {
-            drop(stream);
-            continue;
+            match Arc::clone(&others).try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    drop(stream);
+                    continue;
+                }
+            }
         };
         let router = router.clone();
+        let forwarded = Arc::clone(&forwarded);
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
                 req.extensions_mut().insert(ConnectInfo(peer));
                 let router = router.clone();
+                let forwarded = Arc::clone(&forwarded);
                 async move {
+                    let _slot = if is_local
+                        && super::FORWARDED_HEADERS
+                            .iter()
+                            .any(|h| req.headers().contains_key(*h))
+                    {
+                        match forwarded.try_acquire_owned() {
+                            Ok(slot) => Some(slot),
+                            Err(_) => {
+                                let mut busy = hyper::Response::new(Body::empty());
+                                *busy.status_mut() = hyper::StatusCode::SERVICE_UNAVAILABLE;
+                                return Ok(busy);
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let res = router.oneshot(req.map(Body::new)).await;
                     Ok::<_, Infallible>(res.unwrap_or_else(|never| match never {}))
                 }
@@ -90,12 +116,20 @@ mod tests {
     async fn start(limits: ServeLimits) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = Router::new().route(
-            "/",
-            axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
-                peer.ip().to_string()
-            }),
-        );
+        let router = Router::new()
+            .route(
+                "/slow",
+                axum::routing::get(|| async {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    "ok"
+                }),
+            )
+            .route(
+                "/",
+                axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                    peer.ip().to_string()
+                }),
+            );
         (addr, tokio::spawn(serve(listener, router, limits)))
     }
 
@@ -110,6 +144,7 @@ mod tests {
         let (addr, server) = start(ServeLimits {
             header_read_timeout: Duration::from_millis(300),
             max_connections: 8,
+            max_forwarded: 8,
         })
         .await;
         let mut ok = TcpStream::connect(addr).await.unwrap();
@@ -132,20 +167,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connections_above_the_cap_are_closed() {
+    async fn the_window_always_connects_and_the_tunnel_is_limited_per_request() {
         let (addr, server) = start(ServeLimits {
             header_read_timeout: Duration::from_secs(10),
             max_connections: 1,
+            max_forwarded: 1,
         })
         .await;
-        let _held = TcpStream::connect(addr).await.unwrap();
+        // Many idle loopback connections do not keep a further one out.
+        let mut held = Vec::new();
+        for _ in 0..5 {
+            held.push(TcpStream::connect(addr).await.unwrap());
+        }
+        let mut window = TcpStream::connect(addr).await.unwrap();
+        window
+            .write_all(
+                b"GET / HTTP/1.1
+host: x
+connection: close
+
+",
+            )
+            .await
+            .unwrap();
+        assert!(read_all(&mut window).await.starts_with("HTTP/1.1 200"));
+
+        // Two forwarded requests at once: the slow one holds the only place.
+        let req = b"GET /slow HTTP/1.1
+host: x
+x-forwarded-for: 1.2.3.4
+connection: close
+
+";
+        let mut first = TcpStream::connect(addr).await.unwrap();
+        first.write_all(req).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut second = TcpStream::connect(addr).await.unwrap();
-        let _ = second
-            .write_all(b"GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
-            .await;
-        let answer = read_all(&mut second).await;
-        assert!(!answer.contains("200"), "{answer}");
+        second.write_all(req).await.unwrap();
+        assert!(read_all(&mut second).await.starts_with("HTTP/1.1 503"));
+        assert!(read_all(&mut first).await.starts_with("HTTP/1.1 200"));
         server.abort();
     }
 }

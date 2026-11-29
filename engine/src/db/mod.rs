@@ -22,7 +22,9 @@ pub use queue::{ACTIVE_STATUSES, AddedBy, ItemStatus, NewItem, QueueItem, QueueR
 pub use settings::{
     ChannelSettings, LinkMode, SettingsPatch, SettingsRepo, SkipVoteMode, sanitize_settings_patch,
 };
-pub use thumbs::{is_public_thumbnail, set_thumbnail, thumbnails, youtube_thumbnail};
+pub use thumbs::{
+    is_known_site_picture, is_public_thumbnail, set_thumbnail, thumbnails, youtube_thumbnail,
+};
 
 pub const MAIN_CHANNEL_ID: i64 = 1;
 pub const MAIN_CHANNEL_SLUG: &str = "main";

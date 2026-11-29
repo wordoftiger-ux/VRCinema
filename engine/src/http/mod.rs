@@ -53,9 +53,6 @@ use client_ip::{Trust, get_client_ip, is_https, limit_key};
 
 const LOGIN_FAILURES: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
-/// Failed remote logins from all addresses together per [`LOGIN_WINDOW`]: above this every
-/// login waits for the window to pass (the window itself never logs in with the password).
-const LOGIN_FAILURES_ALL: u32 = 30;
 /// Argon2 verifications of remote logins running at once; more wait for a place.
 const LOGIN_ARGON2_PARALLEL: usize = 2;
 
@@ -157,7 +154,6 @@ pub struct AppState {
     pub(crate) skip_limiter: Arc<Mutex<RateLimiter>>,
     /// Failed remote logins per address, and of all addresses together.
     pub login_limiter: Arc<Mutex<RateLimiter>>,
-    login_limiter_all: Arc<Mutex<RateLimiter>>,
     /// Bounds the Argon2 runs of remote logins (no lock is held while one runs).
     login_work: Arc<tokio::sync::Semaphore>,
     /// The admin sessions of this run (window and remote panel).
@@ -308,11 +304,6 @@ impl AppState {
                 system_clock(),
             ))),
             login_limiter: Arc::new(Mutex::new(login_limiter)),
-            login_limiter_all: Arc::new(Mutex::new(RateLimiter::new(
-                LOGIN_FAILURES_ALL,
-                LOGIN_WINDOW,
-                system_clock(),
-            ))),
             login_work: Arc::new(tokio::sync::Semaphore::new(LOGIN_ARGON2_PARALLEL)),
             sessions: Arc::default(),
             bound_port: None,
@@ -813,18 +804,15 @@ impl AppState {
     }
 
     /// Registers a remote login attempt from `ip` as a failure before the password is compared
-    /// (see [`AppState::refund_login`]); 429 while this address, or all addresses together,
-    /// failed too often.
+    /// (see [`AppState::refund_login`]); 429 while this address failed too often
+    /// (no limit across addresses: that would let anyone lock the owner out; the Argon2
+    /// semaphore bounds the cost).
     pub(crate) fn begin_login(&self, ip: &str) -> Result<LoginAttempt, ApiError> {
         let mut one = self
             .login_limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut all = self
-            .login_limiter_all
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if one.peek(ip) >= LOGIN_FAILURES as usize || all.peek("*") >= LOGIN_FAILURES_ALL as usize {
+        if one.peek(ip) >= LOGIN_FAILURES as usize {
             return Err(ApiError::coded(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_logins",
@@ -832,7 +820,6 @@ impl AppState {
             ));
         }
         one.hit(ip);
-        all.hit("*");
         Ok(LoginAttempt(ip.to_string()))
     }
 
@@ -842,10 +829,6 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unhit(&attempt.0);
-        self.login_limiter_all
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unhit("*");
     }
 }
 

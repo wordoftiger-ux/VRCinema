@@ -4,7 +4,20 @@
 import { useState } from '/static/vendor/hooks.mjs';
 import { html } from '../html.js';
 
-export function Poster({ src = null, className = '' }) {
+/** The address if it is one the window may load as a picture (https, a public-looking host name), else null. */
+export function safePicture(url) {
+  if (typeof url !== 'string' || url.length > 2048) return null;
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  if (!host.includes('.') || host.startsWith('[') || /^[0-9.]+$/.test(host)) return null;
+  if (/.(local|lan|home|internal|localhost)$/.test(host)) return null;
+  return u.href;
+}
+
+export function Poster({ src: raw = null, className = '' }) {
+  const src = safePicture(raw);
   const [failed, setFailed] = useState(null);
   if (src && failed !== src) {
     return html`<span class=${`poster ${className}`} aria-hidden="true">

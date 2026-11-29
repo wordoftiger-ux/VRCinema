@@ -596,8 +596,7 @@ async fn adds_a_film_to_the_end_of_the_queue_with_a_nickname() {
     item["requesterBadge"] = Value::Null;
     assert_eq!(
         item,
-        json!({"id": 1, "title": "A", "durationS": 100, "requesterName": "Ola", "requesterBadge": null, "isLive": false,
-            "thumb": null, "mine": false, "startsInS": 0})
+        json!({"id": 1, "title": "A", "durationS": 100, "requesterName": "Ola", "requesterBadge": null, "isLive": false})
     );
     let items = h.list(ItemStatus::Queued);
     assert_eq!(items.len(), 1);
@@ -852,8 +851,12 @@ async fn read_failure_is_400_with_the_reason() {
     let h = Harness::new();
     let res = h.request_default("https://youtu.be/zzz").await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
-    assert!(res.error().contains("Unsupported URL"));
-    assert_eq!(res.error(), "Nie udało się odczytać filmu: Unsupported URL");
+    // A viewer gets a general text; the extractor's own text stays in the owner's log.
+    assert!(!res.error().contains("Unsupported URL"));
+    assert_eq!(
+        res.error(),
+        "Nie udało się odczytać filmu: strona nie udostępniła filmu (może być prywatny, usunięty lub zablokowany)."
+    );
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ import { html } from '../../html.js';
 import { t } from '../../i18n.js';
 import { Icon } from '../../icons.js';
 import { api, errorText, listAddons } from '../../api.js';
+import { safePicture } from '../../components/poster.js';
 import { openDialog } from '../../components/dialog.js';
 import { Block, Note, Row, Switch, channelSettings, loadChannelSettings, saveChannelWith, useAccess, useNote } from './common.js';
 
@@ -38,8 +39,8 @@ function AddonRow({ addon, first, last, busy, run }) {
   const post = (body, text) => run(() => api('POST', `${ADDONS}/${addon.id}`, body, { timeoutMs: 20000 }), text);
   return html`
     <li class=${addon.enabled ? 'ad-row' : 'ad-row off'} data-addon=${addon.id}>
-      ${addon.logo
-        ? html`<img class="ad-logo" src=${addon.logo} alt="" loading="lazy" referrerpolicy="no-referrer"
+      ${safePicture(addon.logo)
+        ? html`<img class="ad-logo" src=${safePicture(addon.logo)} alt="" loading="lazy" referrerpolicy="no-referrer"
             onError=${(e) => (e.currentTarget.hidden = true)} />`
         : html`<span class="ad-logo ad-logo-none" aria-hidden="true"></span>`}
       <div class="ad-text">
