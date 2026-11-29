@@ -48,7 +48,7 @@ Gdy kolejka jest pusta, kanał pokazuje spokojny ekran oczekiwania (z kodem QR d
 **Dobry wygląd**
 - Pasek informacyjny w obrazie: tytuł, kto dodał, co dalej, Twoje własne wiadomości, kod QR i pasek postępu.
 - Plansze na przerwy i oczekiwanie, z własnym obrazem, jeśli chcesz. Muzyka dostaje okładkę i ruchome słupki.
-- Wybór ścieżki dźwiękowej i napisów dla każdego filmu (albo decydują preferowane języki).
+- Wybór ścieżki dźwiękowej i napisów dla każdego filmu (albo decydują preferowane języki); napisy są czytane na bieżąco, a mogą je dostarczyć dodatki z napisami.
 - Opcjonalnie płynne przejścia, wyrównywanie głośności i napisy.
 
 **Więcej możliwości**

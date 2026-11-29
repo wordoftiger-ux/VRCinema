@@ -48,7 +48,7 @@ When the queue is empty, the channel shows a calm waiting screen (with a QR code
 **Make it look good**
 - An info band on the picture: the title, who added it, what is next, your own messages, a QR code and a progress line.
 - Slates for pauses and waiting, with your own picture if you like. Music gets a cover and moving bars.
-- Choose the audio track and the subtitles of each film (or let preferred languages decide).
+- Choose the audio track and the subtitles of each film (or let preferred languages decide); subtitles are read live, and a subtitles addon can supply them.
 - Optional smooth fades, loudness levelling and subtitles.
 
 **Go further**
