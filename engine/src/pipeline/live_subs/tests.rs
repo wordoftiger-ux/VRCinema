@@ -406,6 +406,28 @@ fn live_subs_ass_brace_without_its_close_stays_text() {
 }
 
 #[test]
+fn live_subs_hostile_braces_are_cleaned_in_one_pass() {
+    use super::cues::clean_ass;
+    let started = Instant::now();
+    let opens = "{".repeat(200 * 1024);
+    let cleaned = clean_ass(&opens);
+    assert!(cleaned.len() <= 4096 && cleaned.chars().all(|c| c == '{'));
+    let pairs = "{a}".repeat(70 * 1024);
+    // Cut at 4096 bytes: the last brace there has lost its close and stays text.
+    assert_eq!(clean_ass(&pairs), "{");
+    let tail = format!("{}{}", "x".repeat(10_000), "{y}");
+    assert_eq!(clean_ass(&tail).len(), 4096);
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+    // A multi-byte character at the cut is not split.
+    let wide = "ż".repeat(3000);
+    assert!(clean_ass(&wide).chars().all(|c| c == 'ż'));
+}
+
+#[test]
 fn live_subs_only_a_web_source_is_a_second_reader() {
     assert!(run::is_web_source("https://cdn.example/film.mkv"));
     assert!(run::is_web_source("http://10.0.0.5/film.mkv"));

@@ -24,6 +24,8 @@ const DEFAULT_CUE_S: f64 = 4.0;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 /// Most characters of one cue's text.
 const MAX_CUE_CHARS: usize = 1000;
+/// The raw text of a cue read at most (bytes; the rest is dropped before cleaning).
+const MAX_RAW_CUE_BYTES: usize = 4096;
 /// Most cues the timeline keeps (the oldest go first).
 pub const MAX_CUES: usize = 5000;
 
@@ -248,32 +250,39 @@ fn decode_entities(text: &str) -> String {
 }
 
 /// ASS text as plain text: override blocks (`{\i1}`, `{\pos(…)}`) dropped, drawings
-/// (`{\p1}` … `{\p0}`) dropped whole, `\N` / `\n` line breaks, `\h` a space.
+/// (`{\p1}` … `{\p0}`) dropped whole, `\N` / `\n` line breaks, `\h` a space. Only the first
+/// [`MAX_RAW_CUE_BYTES`] are read; one pass (each brace's close is looked for once).
 pub fn clean_ass(text: &str) -> String {
+    let mut cut = text.len().min(MAX_RAW_CUE_BYTES);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let text = &text[..cut];
     let mut out = String::with_capacity(text.len());
     let mut drawing = false;
-    let mut chars = text.chars().peekable();
+    // Set once no `}` is left: every later `{` is text.
+    let mut no_close = false;
+    let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
             '{' => {
-                let rest: String = chars.clone().collect();
-                let Some(close) = rest.find('}') else {
+                let rest = chars.as_str();
+                let close = if no_close { None } else { rest.find('}') };
+                let Some(close) = close else {
                     // No closing brace: no override block, the text as it is.
+                    no_close = true;
                     if !drawing {
                         out.push('{');
                     }
                     continue;
                 };
-                let block = &rest[..close];
-                for _ in 0..block.chars().count() + 1 {
-                    chars.next();
-                }
-                if let Some(scale) = drawing_scale(block) {
+                if let Some(scale) = drawing_scale(&rest[..close]) {
                     drawing = scale > 0;
                 }
+                chars = rest[close + 1..].chars();
             }
             _ if drawing => {}
-            '\\' => match chars.peek() {
+            '\\' => match chars.clone().next() {
                 Some('N' | 'n') => {
                     chars.next();
                     out.push('\n');
