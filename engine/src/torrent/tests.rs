@@ -984,11 +984,11 @@ async fn trackers_whose_name_points_into_the_home_network_are_dropped() {
         file_idx: None,
     };
     let m = m.without_private_trackers(&resolver).await;
+    // A name that does not resolve is dropped as well (fail closed).
     assert_eq!(
         m.trackers,
         [
             "udp://tracker.example:1337/announce",
-            "udp://unknown.example:80",
             "udp://93.184.216.35:80"
         ]
     );

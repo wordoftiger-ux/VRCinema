@@ -91,7 +91,8 @@ pub struct MagnetRef {
 impl MagnetRef {
     /// The same reference without the trackers whose name points into the owner's network
     /// (any address of it not public): [`is_safe_tracker`] sees only the text of a name.
-    /// A name that does not resolve stays (its announce simply fails).
+    /// A name that does not resolve is dropped too (fail closed: it could resolve to the home
+    /// network later).
     pub async fn without_private_trackers(
         mut self,
         resolver: &dyn crate::rules::HostResolver,
@@ -103,8 +104,10 @@ impl MagnetRef {
             match host {
                 Some(h) if h.parse::<std::net::IpAddr>().is_err() => {
                     match resolver.lookup(&h).await {
-                        Ok(ips) => ips.iter().all(|ip| crate::rules::is_public_ip(*ip)),
-                        Err(_) => true,
+                        Ok(ips) => {
+                            !ips.is_empty() && ips.iter().all(|ip| crate::rules::is_public_ip(*ip))
+                        }
+                        Err(_) => false,
                     }
                 }
                 _ => true,
