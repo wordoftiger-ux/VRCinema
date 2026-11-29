@@ -49,10 +49,15 @@ use crate::resolver::MediaResolver;
 use crate::rules::{HostResolver, RateLimiter, SystemHostResolver, system_clock};
 
 use auth::{AdminAuth, DesktopKey, SESSION_COOKIE, SessionKind, SessionStore, parse_cookies};
-use client_ip::{Trust, get_client_ip, is_https, limit_key};
+use client_ip::{Trust, get_client_ip, is_https, limit_key, limit_key_48};
 
 const LOGIN_FAILURES: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Failures of one IPv6 /48 (three times the /64 limit).
+const LOGIN_FAILURES_48: u32 = 15;
+/// Failures of all addresses that did not log in successfully in the last 30 days, together per
+/// [`LOGIN_WINDOW`]. A known address and this computer are exempt: the owner is not locked out.
+const LOGIN_FAILURES_ALL: u32 = 30;
 /// Argon2 verifications of remote logins running at once; more wait for a place.
 const LOGIN_ARGON2_PARALLEL: usize = 2;
 
@@ -154,6 +159,8 @@ pub struct AppState {
     pub(crate) skip_limiter: Arc<Mutex<RateLimiter>>,
     /// Failed remote logins per address, and of all addresses together.
     pub login_limiter: Arc<Mutex<RateLimiter>>,
+    login_limiter_48: Arc<Mutex<RateLimiter>>,
+    login_limiter_all: Arc<Mutex<RateLimiter>>,
     /// Bounds the Argon2 runs of remote logins (no lock is held while one runs).
     login_work: Arc<tokio::sync::Semaphore>,
     /// The admin sessions of this run (window and remote panel).
@@ -304,6 +311,16 @@ impl AppState {
                 system_clock(),
             ))),
             login_limiter: Arc::new(Mutex::new(login_limiter)),
+            login_limiter_48: Arc::new(Mutex::new(RateLimiter::new(
+                LOGIN_FAILURES_48,
+                LOGIN_WINDOW,
+                system_clock(),
+            ))),
+            login_limiter_all: Arc::new(Mutex::new(RateLimiter::new(
+                LOGIN_FAILURES_ALL,
+                LOGIN_WINDOW,
+                system_clock(),
+            ))),
             login_work: Arc::new(tokio::sync::Semaphore::new(LOGIN_ARGON2_PARALLEL)),
             sessions: Arc::default(),
             bound_port: None,
@@ -803,16 +820,34 @@ impl AppState {
         self.session(req.headers(), req.extensions()).is_some()
     }
 
+    /// Whether `ip` (a limit key) logged in with the right password in the last 30 days.
+    pub(crate) fn is_known_login(&self, ip: &str) -> bool {
+        self.with_db(|c| crate::db::known_logins::is_known(c, ip, crate::db::now_ms()))
+            .unwrap_or(false)
+    }
+
     /// Registers a remote login attempt from `ip` as a failure before the password is compared
-    /// (see [`AppState::refund_login`]); 429 while this address failed too often
-    /// (no limit across addresses: that would let anyone lock the owner out; the Argon2
-    /// semaphore bounds the cost).
-    pub(crate) fn begin_login(&self, ip: &str) -> Result<LoginAttempt, ApiError> {
+    /// (see [`AppState::refund_login`]); 429 while this address (or its IPv6 /48) failed too
+    /// often, or, for an address that is not `exempt` (known, or this computer), while all such
+    /// addresses together failed too often.
+    pub(crate) fn begin_login(&self, ip: &str, exempt: bool) -> Result<LoginAttempt, ApiError> {
+        let key48 = limit_key_48(ip);
         let mut one = self
             .login_limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if one.peek(ip) >= LOGIN_FAILURES as usize {
+        let mut wide = self
+            .login_limiter_48
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut all = self
+            .login_limiter_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if one.peek(ip) >= LOGIN_FAILURES as usize
+            || wide.peek(&key48) >= LOGIN_FAILURES_48 as usize
+            || (!exempt && all.peek("*") >= LOGIN_FAILURES_ALL as usize)
+        {
             return Err(ApiError::coded(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_logins",
@@ -820,20 +855,42 @@ impl AppState {
             ));
         }
         one.hit(ip);
-        Ok(LoginAttempt(ip.to_string()))
+        wide.hit(&key48);
+        if !exempt {
+            all.hit("*");
+        }
+        Ok(LoginAttempt {
+            ip: ip.to_string(),
+            counted_globally: !exempt,
+        })
     }
 
-    /// The attempt succeeded: its failure is taken back.
+    /// The attempt succeeded: its failure is taken back, and the address is remembered.
     pub(crate) fn refund_login(&self, attempt: LoginAttempt) {
         self.login_limiter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .unhit(&attempt.0);
+            .unhit(&attempt.ip);
+        self.login_limiter_48
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unhit(&limit_key_48(&attempt.ip));
+        if attempt.counted_globally {
+            self.login_limiter_all
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unhit("*");
+        }
+        let _ = self
+            .with_db(|c| crate::db::known_logins::remember(c, &attempt.ip, crate::db::now_ms()));
     }
 }
 
 /// A remote login attempt registered by [`AppState::begin_login`].
-pub(crate) struct LoginAttempt(String);
+pub(crate) struct LoginAttempt {
+    ip: String,
+    counted_globally: bool,
+}
 
 /// Whether the request comes from this computer directly ([`direct_from_this_computer`]).
 pub(crate) struct DirectLocal(pub bool);

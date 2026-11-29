@@ -6,6 +6,7 @@
 
 pub mod addons;
 pub mod journal;
+pub mod known_logins;
 pub mod lists;
 pub mod queue;
 pub mod settings;
@@ -104,6 +105,7 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(addons::SCHEMA)?;
     conn.execute_batch(journal::SCHEMA)?;
     conn.execute_batch(thumbs::SCHEMA)?;
+    conn.execute_batch(known_logins::SCHEMA)?;
     // Once: the first start of the version that has the track choice.
     if !has_table(conn, "item_tracks")? {
         conn.execute_batch(PREFERRED_SUBTITLES_MIGRATION)?;

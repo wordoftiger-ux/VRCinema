@@ -52,6 +52,19 @@ pub fn limit_key(ip: &str) -> String {
     }
 }
 
+/// A wider cousin of [`limit_key`] for logins: an IPv6 client as its /48 network (one customer
+/// gets a /48 or /56, so guessing from many /64s of it counts together), IPv4 as it is.
+pub fn limit_key_48(ip: &str) -> String {
+    let bare = ip.trim().trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>().map(|a| a.to_canonical()) {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let bits = u128::from(v6) & !((1u128 << 80) - 1);
+            std::net::Ipv6Addr::from(bits).to_string()
+        }
+        _ => limit_key(ip),
+    }
+}
+
 /// Czy żądanie przyszło przez HTTPS (bezpośrednio albo przez zaufane proxy/Cloudflare).
 pub fn is_https(headers: &HeaderMap, encrypted: bool, trusted: bool) -> bool {
     if encrypted {

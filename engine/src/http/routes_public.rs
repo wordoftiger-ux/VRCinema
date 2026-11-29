@@ -502,7 +502,12 @@ async fn post_request(
     ))
 }
 
-async fn login(State(state): State<AppState>, ctx: Ctx, JsonBody(body): JsonBody) -> ApiResult {
+async fn login(
+    State(state): State<AppState>,
+    ctx: Ctx,
+    super::DirectLocal(direct_local): super::DirectLocal,
+    JsonBody(body): JsonBody,
+) -> ApiResult {
     let password = body.get("password").and_then(Value::as_str);
     let auth = state.admin_auth();
     // App mode with the remote panel off (or without a password set): refused before the
@@ -523,7 +528,7 @@ async fn login(State(state): State<AppState>, ctx: Ctx, JsonBody(body): JsonBody
     // Checked and registered as a failure at once, before the comparison: concurrent wrong
     // passwords cannot all pass the check. A right password takes its failure back. No lock
     // is held while Argon2 runs; a few places bound how many run at once.
-    let attempt = state.begin_login(&ctx.ip)?;
+    let attempt = state.begin_login(&ctx.ip, direct_local || state.is_known_login(&ctx.ip))?;
     let ok = match &auth {
         AdminAuth::PlainPassword(expected) => check_password(password, expected),
         AdminAuth::App { password_hash, .. } => match (password, password_hash.as_deref()) {

@@ -20,6 +20,11 @@ fn an_ipv6_client_counts_as_its_64_and_a_mapped_ipv4_as_ipv4() {
     assert_eq!(limit_key("::ffff:1.2.3.4"), "1.2.3.4");
     assert_eq!(limit_key("1.2.3.4"), "1.2.3.4");
     assert_eq!(limit_key("nie-adres"), "nie-adres");
+    assert_eq!(
+        crate::http::client_ip::limit_key_48("2001:db8:1:2:aaaa::1"),
+        "2001:db8:1::"
+    );
+    assert_eq!(crate::http::client_ip::limit_key_48("1.2.3.4"), "1.2.3.4");
 }
 
 fn tunnel_config() -> HttpConfig {
@@ -97,15 +102,61 @@ async fn forwarded_addresses_count_only_from_this_computer() {
     assert!(res.header("set-cookie").contains("Secure"));
 }
 
+/// Wrong passwords from `n` fresh addresses (10.0.n.1).
+async fn fail_from_many(h: &Harness, n: u32) {
+    for k in 0..n {
+        let c = call("POST", "/api/admin/login").ip(&format!("10.0.{k}.1"));
+        assert_eq!(login_from(h, c, "zle").await, StatusCode::UNAUTHORIZED);
+    }
+}
+
 #[tokio::test]
-async fn failures_of_other_addresses_never_lock_the_owner_out() {
+async fn the_global_ceiling_blocks_a_new_address() {
     let h = Harness::new();
-    for n in 0..30 {
-        let c = call("POST", "/api/admin/login").ip(&format!("10.0.{n}.1"));
+    fail_from_many(&h, 30).await;
+    let c = call("POST", "/api/admin/login").ip("10.9.9.9");
+    assert_eq!(
+        login_from(&h, c, "tajne").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn a_known_address_and_this_computer_log_in_while_the_ceiling_is_hit() {
+    let h = Harness::new();
+    // The owner logged in from home before.
+    let c = call("POST", "/api/admin/login").ip("10.7.7.7");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+    fail_from_many(&h, 30).await;
+    let c = call("POST", "/api/admin/login").ip("10.7.7.7");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+    // A wrong password of a known address does not use up the ceiling either.
+    let c = call("POST", "/api/admin/login").ip("10.9.9.9");
+    assert_eq!(
+        login_from(&h, c, "tajne").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // This computer (no forwarding headers) is exempt too.
+    let c = call("POST", "/api/admin/login").ip("127.0.0.1");
+    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_ipv6_48_has_its_own_failure_limit() {
+    let h = Harness::new();
+    // Many /64s of one /48: each fails 3 times (below the /64 limit of 5) until the /48's 15.
+    for k in 0..15u32 {
+        let c = call("POST", "/api/admin/login").ip(&format!("2001:db8:1:{k}::1"));
         assert_eq!(login_from(&h, c, "zle").await, StatusCode::UNAUTHORIZED);
     }
-    let c = call("POST", "/api/admin/login").ip("10.9.9.9");
-    assert_eq!(login_from(&h, c, "tajne").await, StatusCode::OK);
+    let c = call("POST", "/api/admin/login").ip("2001:db8:1:99::1");
+    assert_eq!(
+        login_from(&h, c, "zle").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Another /48 is not affected.
+    let c = call("POST", "/api/admin/login").ip("2001:db8:2:1::1");
+    assert_eq!(login_from(&h, c, "zle").await, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
