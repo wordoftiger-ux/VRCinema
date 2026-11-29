@@ -163,6 +163,13 @@ async fn make(state: &AppState, cache: &ThumbCache, item: &QueueItem, out: &Path
 async fn frame(ffmpeg: &Path, file: &Path, seek: Option<f64>, out: &Path) -> bool {
     let tmp = out.with_extension("part.jpg");
     let mut args: Vec<OsString> = ["-v", "error", "-y"].iter().map(OsString::from).collect();
+    // Only the file itself (and, for a viewer's file, its own container).
+    args.extend(crate::pipeline::ffmpeg_args::input_options(
+        &crate::resolver::StreamInput {
+            url: file.to_string_lossy().into_owned(),
+            headers: Vec::new(),
+        },
+    ));
     if let Some(s) = seek {
         args.push("-ss".into());
         args.push(format!("{s:.2}").into());

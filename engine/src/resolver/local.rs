@@ -36,7 +36,12 @@ impl LocalResolver {
         let (root, rel) =
             parse_source_url(url).ok_or_else(|| ResolveError::coded("invalid_disk_file_url"))?;
         let full = self.library.resolve(root, &rel)?;
-        if !std::fs::metadata(&full).is_ok_and(|m| m.is_file()) {
+        // A file of a kind the listing never offers (a playlist could make ffmpeg open other
+        // files) is not played either.
+        let video = full
+            .file_name()
+            .is_some_and(|n| crate::library::is_video_file(&n.to_string_lossy()));
+        if !video || !std::fs::metadata(&full).is_ok_and(|m| m.is_file()) {
             let name = full
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -166,6 +171,18 @@ mod tests {
             "To nie jest plikiem wideo: Sezon 1"
         );
         assert!(resolver(&f).fetch_meta(&url).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_playlist_or_other_non_video_file_is_not_played() {
+        let f = fixture();
+        std::fs::write(f.dir.join("lista.m3u8"), "#EXTM3U\nC:/tajne.mp4\n").unwrap();
+        let url = f.lib.to_source_url(0, "lista.m3u8");
+        let e = resolver(&f).resolve(&url).await.unwrap_err();
+        assert_eq!(
+            e.0.render(crate::i18n::Lang::Pl),
+            "To nie jest plikiem wideo: lista.m3u8"
+        );
     }
 
     #[tokio::test]

@@ -141,8 +141,14 @@ impl FileInfo {
     }
 }
 
+/// A film or a sound file, never a playlist (`audio/x-mpegurl`, `application/dash+xml`...):
+/// ffmpeg would fetch the addresses in it, and send the owner's key along.
 fn is_media(mime: &str) -> bool {
-    mime.starts_with("video/") || mime.starts_with("audio/")
+    let mime = mime.trim().to_ascii_lowercase();
+    let playlist = ["mpegurl", "dash", "scpls", "smil", "xspf"]
+        .iter()
+        .any(|p| mime.contains(p));
+    (mime.starts_with("video/") || mime.starts_with("audio/")) && !playlist
 }
 
 impl PixeldrainResolver {
@@ -486,5 +492,22 @@ mod tests {
         assert_eq!(headers[0].0, "Authorization");
         let token = base64::engine::general_purpose::STANDARD.encode(":nowy");
         assert_eq!(headers[0].1, format!("Basic {token}"));
+    }
+
+    #[test]
+    fn playlists_are_no_media_even_with_an_audio_type() {
+        for ok in ["video/mp4", "audio/mpeg", "video/x-matroska", "Video/MP4"] {
+            assert!(is_media(ok), "{ok}");
+        }
+        for playlist in [
+            "audio/x-mpegurl",
+            "audio/mpegurl",
+            "application/vnd.apple.mpegurl",
+            "application/dash+xml",
+            "audio/x-scpls",
+            "text/plain",
+        ] {
+            assert!(!is_media(playlist), "{playlist}");
+        }
     }
 }

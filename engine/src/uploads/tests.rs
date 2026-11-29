@@ -489,3 +489,21 @@ async fn real_files_are_checked_with_the_forced_demuxer() {
         "errors.upload_not_video"
     );
 }
+
+#[test]
+fn stored_files_get_their_demuxer_and_the_list_has_only_binary_containers() {
+    let dir = Path::new("data").join(UPLOADS_DIR);
+    assert_eq!(stored_demuxer(&dir.join(format!("{ID}.mp4"))), Some("mov"));
+    assert_eq!(
+        stored_demuxer(&dir.join(format!("{ID}.mka"))),
+        Some("matroska")
+    );
+    assert_eq!(stored_demuxer(&dir.join(format!("{ID}.m3u8"))), None);
+    assert_eq!(
+        stored_demuxer(&Path::new("films").join(format!("{ID}.mp4"))),
+        None
+    );
+    let list = demuxer_list();
+    assert!(list.split(',').any(|d| d == "mpegts"), "{list}");
+    assert!(!list.contains("hls") && !list.contains("concat"), "{list}");
+}

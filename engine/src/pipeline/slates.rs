@@ -429,10 +429,10 @@ pub fn slate_filter_on(
         let shadow = text_shadow(backdrop);
         let common = format!("fontfile={font_name}{shadow}:x=(w-text_w)/2");
         chain.push(format!(
-            "drawtext={common}:fontcolor=white:textfile=title.txt:fontsize=72:y={title_y}"
+            "drawtext={common}:fontcolor=white:textfile=title.txt:expansion=none:fontsize=72:y={title_y}"
         ));
         chain.push(format!(
-            "drawtext={common}:fontcolor=0xb8bcc8:textfile=subtitle.txt:fontsize=40:y={subtitle_y}"
+            "drawtext={common}:fontcolor=0xb8bcc8:textfile=subtitle.txt:expansion=none:fontsize=40:y={subtitle_y}"
         ));
     }
     let chain = chain.join(",");

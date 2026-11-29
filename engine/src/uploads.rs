@@ -228,6 +228,32 @@ const FLAC: Format = format("flac", "flac", "flac");
 const WAV: Format = format("wav", "wav", "wav");
 const FORMATS: [Format; 12] = [MP4, MKV, AVI, FLV, TS, MPG, OGG, WMV, MP3, AAC, FLAC, WAV];
 
+/// The demuxers of every accepted container, for `-format_whitelist` (binary containers
+/// only: never a playlist or a text format).
+pub fn demuxer_list() -> String {
+    let mut names: Vec<&str> = FORMATS.iter().map(|f| f.demuxer).collect();
+    names.dedup();
+    names.join(",")
+}
+
+/// The demuxer to force for `path` when it is a file this module stored (`<32 hex>.<ext>`
+/// in a folder named [`UPLOADS_DIR`]); `None` for any other file.
+pub fn stored_demuxer(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    let in_uploads = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d == UPLOADS_DIR);
+    if !in_uploads || !valid_name(name) {
+        return None;
+    }
+    let ext = name.split_once('.')?.1;
+    FORMATS
+        .iter()
+        .find(|f| f.ext == ext || f.audio_ext == ext)
+        .map(|f| f.demuxer)
+}
+
 impl Format {
     /// The extension of the stored file.
     pub fn ext_for(&self, audio: bool) -> &'static str {

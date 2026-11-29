@@ -245,7 +245,12 @@ impl MediaLibrary {
         let mut chars = rel.chars();
         let drive_like =
             matches!((chars.next(), chars.next()), (Some(a), Some(':')) if a.is_ascii_alphabetic());
-        if rel.contains('\0') || drive_like || Path::new(rel).has_root() {
+        // A hidden name (`.x`, `$x`) the listing never shows is never opened either.
+        let hidden = Path::new(rel).components().any(|c| {
+            matches!(c, Component::Normal(n)
+                if n.to_string_lossy().starts_with(['.', '$']))
+        });
+        if rel.contains('\0') || drive_like || Path::new(rel).has_root() || hidden {
             return Err(err("invalid_path"));
         }
         let full = normalize(&base.join(rel));
@@ -684,6 +689,14 @@ mod tests {
             err(lib.resolve(0, "Film A.mp4\0.txt")),
             "Niepoprawna ścieżka."
         );
+        // Names the listing hides are not opened either.
+        for hidden in [".ukryty.mp4", "$RECYCLE.BIN/x.mp4", "Sezon 1/.git/x.mp4"] {
+            assert_eq!(
+                err(lib.resolve(0, hidden)),
+                "Niepoprawna ścieżka.",
+                "{hidden}"
+            );
+        }
     }
 
     #[test]

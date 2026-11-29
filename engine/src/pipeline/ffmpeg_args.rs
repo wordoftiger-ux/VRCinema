@@ -257,10 +257,56 @@ fn push_all(args: &mut Vec<OsString>, items: &[&str]) {
     args.extend(items.iter().map(OsString::from));
 }
 
-/// Input options shared by ffmpeg and ffprobe: reconnecting and HTTP headers.
+/// The protocols an address input may use: HTTP(S) and what it runs on, and `crypto` for an
+/// encrypted HLS stream. Never `file`, `concat`, `data` or the like, which a playlist or a
+/// redirect could otherwise name (a playlist served from the network is read by ffmpeg's
+/// HLS/DASH demuxers, which need no protocol of their own).
+pub const NETWORK_PROTOCOLS: &str = "http,https,tcp,tls,crypto";
+
+/// The protocols of a disk file (a library or a viewer's file, a download): the file alone.
+pub const FILE_PROTOCOLS: &str = "file";
+
+/// An input given by a header that is a credential (the owner's pixeldrain key): only a
+/// binary container is read, never a playlist that would send the header to other hosts.
+fn sends_credentials(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(k, _)| {
+        ["authorization", "cookie", "proxy-authorization"]
+            .iter()
+            .any(|c| k.trim().eq_ignore_ascii_case(c))
+    })
+}
+
+/// A header pair ffmpeg may send: no line break or other control character in it (it would
+/// add headers of its own to every request).
+fn safe_header(name: &str, value: &str) -> bool {
+    !name.trim().is_empty()
+        && !name.contains(':')
+        && !name.chars().chain(value.chars()).any(char::is_control)
+}
+
+/// Input options shared by ffmpeg and ffprobe: the protocols this kind of input may use,
+/// reconnecting and HTTP headers (and, for a viewer's file, its container).
 pub fn input_options(input: &StreamInput) -> Vec<OsString> {
     let mut args = Vec::new();
-    if is_network(&input.url) {
+    let network = is_network(&input.url);
+    let protocols = if network {
+        NETWORK_PROTOCOLS
+    } else if input.url.starts_with("pipe:") {
+        "pipe"
+    } else {
+        FILE_PROTOCOLS
+    };
+    push_all(&mut args, &["-protocol_whitelist", protocols]);
+    if !network && let Some(demuxer) = crate::uploads::stored_demuxer(Path::new(&input.url)) {
+        push_all(&mut args, &["-f", demuxer]);
+    }
+    if network && sends_credentials(&input.headers) {
+        push_all(
+            &mut args,
+            &["-format_whitelist", &crate::uploads::demuxer_list()],
+        );
+    }
+    if network {
         push_all(
             &mut args,
             &[
@@ -277,12 +323,13 @@ pub fn input_options(input: &StreamInput) -> Vec<OsString> {
             ],
         );
     }
-    if !input.headers.is_empty() {
-        let lines: String = input
-            .headers
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}\r\n"))
-            .collect();
+    let lines: String = input
+        .headers
+        .iter()
+        .filter(|(k, v)| safe_header(k, v))
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    if !lines.is_empty() {
         args.push("-headers".into());
         args.push(lines.into());
     }
@@ -1527,6 +1574,94 @@ mod tests {
     fn http_scheme_is_case_insensitive() {
         let opts = strs(&input_options(&input("HTTPS://x/y", &[])));
         assert!(opts.contains(&"-reconnect".to_string()));
+    }
+
+    /// The value after `flag` in `opts`.
+    fn after(opts: &[String], flag: &str) -> Option<String> {
+        let i = opts.iter().position(|a| a == flag)?;
+        opts.get(i + 1).cloned()
+    }
+
+    #[test]
+    fn each_kind_of_input_may_use_only_its_own_protocols() {
+        let net = strs(&input_options(&input("https://cdn.example/v.m3u8", &[])));
+        assert_eq!(
+            after(&net, "-protocol_whitelist").as_deref(),
+            Some("http,https,tcp,tls,crypto"),
+            "no file, concat or data for an address (nor for its playlist)"
+        );
+        assert!(!net.contains(&"-format_whitelist".to_string()), "HLS plays");
+        for local in [r"C:\Filmy\a.mkv", "/srv/films/a.mkv", "a.mp4"] {
+            let opts = strs(&input_options(&input(local, &[])));
+            assert_eq!(after(&opts, "-protocol_whitelist").as_deref(), Some("file"));
+            assert!(
+                !opts.contains(&"-f".to_string()),
+                "{local}: probed as usual"
+            );
+        }
+        let obs = strs(&input_options(&input("pipe:0", &[])));
+        assert_eq!(after(&obs, "-protocol_whitelist").as_deref(), Some("pipe"));
+    }
+
+    #[test]
+    fn a_viewers_file_is_read_with_its_own_demuxer_only() {
+        let name = "0123456789abcdef0123456789abcdef";
+        let path = Path::new("data")
+            .join("uploads")
+            .join(format!("{name}.mkv"));
+        let opts = strs(&input_options(&input(&path.to_string_lossy(), &[])));
+        assert_eq!(after(&opts, "-protocol_whitelist").as_deref(), Some("file"));
+        assert_eq!(after(&opts, "-f").as_deref(), Some("matroska"));
+        // A name this program did not make, or one outside the uploads folder: no forcing.
+        for other in [
+            Path::new("data").join("uploads").join("film.mkv"),
+            Path::new("data").join("films").join(format!("{name}.mkv")),
+        ] {
+            let opts = strs(&input_options(&input(&other.to_string_lossy(), &[])));
+            assert!(!opts.contains(&"-f".to_string()), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_credential_header_allows_binary_containers_only() {
+        let opts = strs(&input_options(&input(
+            "https://pixeldrain.com/api/file/abc",
+            &[("Authorization", "Basic OnNlY3JldA==")],
+        )));
+        let allowed = after(&opts, "-format_whitelist").unwrap();
+        assert!(allowed.split(',').any(|d| d == "mov"), "{allowed}");
+        assert!(
+            !allowed.split(',').any(|d| d == "hls" || d == "dash"),
+            "{allowed}"
+        );
+        // yt-dlp's ordinary headers keep HLS working.
+        let opts = strs(&input_options(&input(
+            "https://cdn.example/a.m3u8",
+            &[("User-Agent", "Mozilla/5.0"), ("Referer", "https://x/")],
+        )));
+        assert!(!opts.contains(&"-format_whitelist".to_string()));
+    }
+
+    #[test]
+    fn header_pairs_with_line_breaks_are_dropped() {
+        let opts = strs(&input_options(&input(
+            "https://cdn.example/v.mp4",
+            &[
+                ("User-Agent", "Mozilla/5.0"),
+                ("Referer", "https://x/\r\nX-Injected: 1"),
+                ("Bad\nName", "v"),
+                ("Cookie:x", "v"),
+            ],
+        )));
+        assert_eq!(
+            after(&opts, "-headers").as_deref(),
+            Some("User-Agent: Mozilla/5.0\r\n")
+        );
+        let only_bad = strs(&input_options(&input(
+            "https://cdn.example/v.mp4",
+            &[("Referer", "a\rb")],
+        )));
+        assert!(!only_bad.contains(&"-headers".to_string()));
     }
 
     #[test]
